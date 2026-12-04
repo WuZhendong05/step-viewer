@@ -1508,17 +1508,25 @@ def _generate_part_outputs(
     def component_package_job() -> dict[str, object]:
         # Lazy import: component_package imports from this module, so a top-level
         # import would cycle.
-        from cadgen._internal.component_package import build_package_from_compound
+        from cadgen._internal.component_package import (
+            build_package_from_compound,
+            build_package_from_step_scene,
+        )
 
-        shape = source_compound
-        if shape is None:
-            # Imported STEP (no generator compound): package its geometry directly. An
-            # imported assembly re-imports to a compound of placed solids; a part is one.
-            from build123d import import_step
-
-            shape = import_step(spec.step_path)
+        if source_compound is None:
+            return build_package_from_step_scene(
+                scene,
+                package_dir=render_package_dir(spec.entry_path),
+                root_name=spec.step_path.stem,
+                single_component=single_component,
+                force=force,
+                provenance=package_provenance,
+                linear_deflection=selector_options.linear_deflection,
+                angular_deflection=selector_options.angular_deflection,
+                progress=progress,
+            )
         return build_package_from_compound(
-            shape,
+            source_compound,
             package_dir=render_package_dir(spec.entry_path),
             # The descriptor's rootName is a plain model name, not a repo path (which would leak
             # the arbitrary `models/` root into a bundle meant to be hosted/relocated anywhere).

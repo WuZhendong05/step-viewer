@@ -53,6 +53,11 @@ from OCP.XCAFDoc import (
     XCAFDoc_ShapeTool,
 )
 
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
+
 from cadgen._internal.glb_mesh_payload import (
     DEFAULT_MATERIAL as DEFAULT_TOPOLOGY_MATERIAL,
     normalize_rgba as _normalize_rgba,
@@ -491,17 +496,106 @@ def _extract_face_geometry(face: Any) -> dict[str, Any]:
     if not triangulation.HasNormals():
         triangulation.ComputeNormals()
     reversed_face = face.Orientation() == TopAbs_REVERSED
-    nodes = [_transform_point_from_occ(triangulation.Node(index), location) for index in range(1, triangulation.NbNodes() + 1)]
-    normals = [
-        _transform_normal_from_occ(triangulation.Normal(index), location, reversed_face=reversed_face)
-        for index in range(1, triangulation.NbNodes() + 1)
-    ]
+    nb_nodes = int(triangulation.NbNodes())
+    nb_tris = int(triangulation.NbTriangles())
+    is_identity = bool(location.IsIdentity())
+    if is_identity:
+        nodes = [
+            [float(p.X()), float(p.Y()), float(p.Z())]
+            for p in (triangulation.Node(i) for i in range(1, nb_nodes + 1))
+        ]
+        normals = []
+        for i in range(1, nb_nodes + 1):
+            n = triangulation.Normal(i)
+            nx, ny, nz = float(n.X()), float(n.Y()), float(n.Z())
+            if reversed_face:
+                nx, ny, nz = -nx, -ny, -nz
+            length = math.sqrt((nx * nx) + (ny * ny) + (nz * nz))
+            if length <= 1e-15 or not math.isfinite(length):
+                normals.append((0.0, 0.0, 1.0))
+            else:
+                normals.append((nx / length, ny / length, nz / length))
+    else:
+        trsf = location.Transformation()
+        nodes = []
+        for i in range(1, nb_nodes + 1):
+            p = triangulation.Node(i).Transformed(trsf)
+            nodes.append([float(p.X()), float(p.Y()), float(p.Z())])
+        normals = []
+        for i in range(1, nb_nodes + 1):
+            n = triangulation.Normal(i).Transformed(trsf)
+            nx, ny, nz = float(n.X()), float(n.Y()), float(n.Z())
+            if reversed_face:
+                nx, ny, nz = -nx, -ny, -nz
+            length = math.sqrt((nx * nx) + (ny * ny) + (nz * nz))
+            if length <= 1e-15 or not math.isfinite(length):
+                normals.append((0.0, 0.0, 1.0))
+            else:
+                normals.append((nx / length, ny / length, nz / length))
+
+    if _np is not None and nb_nodes > 0 and nb_tris > 0:
+        nodes_arr = _np.asarray(nodes, dtype=_np.float64)
+        normals_arr = _np.asarray(normals, dtype=_np.float64)
+        raw_tris = _np.fromiter(
+            (v for i in range(1, nb_tris + 1) for v in triangulation.Triangle(i).Get()),
+            dtype=_np.int64,
+            count=nb_tris * 3,
+        ).reshape(nb_tris, 3)
+        raw_tris -= 1
+        p0 = nodes_arr[raw_tris[:, 0]]
+        p1 = nodes_arr[raw_tris[:, 1]]
+        p2 = nodes_arr[raw_tris[:, 2]]
+        cross_vecs = _np.cross(p1 - p0, p2 - p0)
+        twice_areas = _np.linalg.norm(cross_vecs, axis=1)
+        valid = twice_areas > 1e-9
+        valid_tris = raw_tris[valid]
+        if reversed_face and valid_tris.shape[0] > 0:
+            valid_tris = valid_tris[:, [0, 2, 1]].copy()
+        valid_twice = twice_areas[valid]
+        area_sum = float(valid_twice.sum() * 0.5)
+        if area_sum > 1e-12:
+            areas = valid_twice * 0.5
+            tri_centroids = (p0[valid] + p1[valid] + p2[valid]) * (areas[:, None] / 3.0)
+            c_sum = tri_centroids.sum(axis=0)
+            center = [float(c_sum[0] / area_sum), float(c_sum[1] / area_sum), float(c_sum[2] / area_sum)]
+        else:
+            center = _bbox_from_points(nodes)["center"]
+        n_sum = cross_vecs[valid].sum(axis=0)
+        normal = _normalize((float(n_sum[0]), float(n_sum[1]), float(n_sum[2])))
+        if normal and reversed_face:
+            normal = [-normal[0], -normal[1], -normal[2]]
+        min_pt = nodes_arr.min(axis=0)
+        max_pt = nodes_arr.max(axis=0)
+        size = [float(max_pt[0] - min_pt[0]), float(max_pt[1] - min_pt[1]), float(max_pt[2] - min_pt[2])]
+        bbox = {
+            "min": [float(min_pt[0]), float(min_pt[1]), float(min_pt[2])],
+            "max": [float(max_pt[0]), float(max_pt[1]), float(max_pt[2])],
+            "center": [float(min_pt[0] + size[0] * 0.5), float(min_pt[1] + size[1] * 0.5), float(min_pt[2] + size[2] * 0.5)],
+            "size": size,
+            "diag": math.sqrt(size[0] * size[0] + size[1] * size[1] + size[2] * size[2]),
+        }
+        return {
+            "nodes": nodes,
+            "normals": normals,
+            "triangles": valid_tris,
+            "nodesArray": nodes_arr,
+            "normalsArray": normals_arr,
+            "trianglesArray": valid_tris,
+            "triangleCount": int(valid_tris.shape[0]),
+            "area": area_sum,
+            "center": center,
+            "normal": normal,
+            "bbox": bbox,
+            "triangulation": triangulation,
+            "location": location,
+        }
+
     triangles: list[tuple[int, int, int]] = []
     area_sum = 0.0
     centroid_sum = [0.0, 0.0, 0.0]
     normal_sum = [0.0, 0.0, 0.0]
 
-    for index in range(1, triangulation.NbTriangles() + 1):
+    for index in range(1, nb_tris + 1):
         node_a, node_b, node_c = triangulation.Triangle(index).Get()
         point_a = nodes[node_a - 1]
         point_b = nodes[node_b - 1]
@@ -2032,6 +2126,10 @@ def _extract_refs_prototype(
             "triangleNormals": geometry["normals"],
             "triangles": geometry["triangles"],
         }
+        if "nodesArray" in geometry:
+            face_data["nodesArray"] = geometry["nodesArray"]
+            face_data["normalsArray"] = geometry["normalsArray"]
+            face_data["trianglesArray"] = geometry["trianglesArray"]
         if not (geometry["triangleCount"] > 0 and geometry["area"] > 1e-12):
             face_data["referenceable"] = False
         params = _surface_params(surface, options.digits)
@@ -2575,6 +2673,7 @@ def extract_selectors_from_scene(
                         face_entry.get("surfaceType"),
                         face_entry.get("area") or 0.0,
                         face_entry.get("center") or [0.0, 0.0, 0.0],
+                        face_hash=face_entry.get("shapeHash"),
                     )
                 )
 

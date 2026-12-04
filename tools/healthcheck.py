@@ -20,7 +20,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_FILE = os.path.join(ROOT, "logs", "healthcheck_state.txt")
 
-NSSM = r"D:\nssm\nssm-2.24\win64\nssm.exe"
+NSSM = os.environ.get("VIEWER_NSSM", "").strip()
 CARRIER = os.environ.get("VIEWER_CARRIER", "task").strip().lower()
 TASK_FOR = {"CADViewer": "CADViewer-Logon", "CADUploadApi": "CADUploadApi-Logon"}
 PORT_FOR = {"CADViewer": 3245, "CADUploadApi": 8420}
@@ -101,8 +101,8 @@ def _restart_task(service: str) -> None:
 
 
 def _restart_service(service: str) -> None:
-    if not os.path.isfile(NSSM):
-        print(f"nssm not found at {NSSM}; cannot auto-restart {service}", file=sys.stderr)
+    if not NSSM or not os.path.isfile(NSSM):
+        print(f"nssm not found ({NSSM or 'VIEWER_NSSM unset'}); cannot auto-restart {service}", file=sys.stderr)
         return
     print(f"!! restarting {service} via nssm", file=sys.stderr)
     _run([NSSM, "restart", service])

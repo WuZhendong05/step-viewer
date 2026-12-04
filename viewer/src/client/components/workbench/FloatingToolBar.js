@@ -21,7 +21,6 @@ import DrawingToolbar from "./DrawingToolbar";
 import { ToolbarButton } from "./ToolbarButton";
 import { ZoomControl } from "../viewer/ZoomControl";
 import { CAD_WORKSPACE_TOOLBAR_DESKTOP_WIDTH_CLASS } from "./ToolbarShell";
-import { StepExportDropdown } from "./StepExportDropdown";
 import { DisplayModeDropdown } from "../viewer/DisplayModeDropdown";
 import { ViewDirectionDropdown } from "../viewer/ViewDirectionDropdown";
 import { BoundingBoxIcon, PartAlignmentIcon } from "../viewer/CadToolbarIcons";

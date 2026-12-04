@@ -45,7 +45,11 @@ function ensureGlbWorker() {
     pendingRequests.delete(message.id);
     request.cleanup();
     if (message.ok) {
-      request.resolve(message.meshData);
+      request.resolve(
+        request.includeSelectorBundle
+          ? { meshData: message.meshData, selectorBundle: message.selectorBundle || null }
+          : message.meshData
+      );
       return;
     }
     const error = new Error(message.error?.message || "Failed to load GLB mesh in worker.");
@@ -61,7 +65,7 @@ function ensureGlbWorker() {
   return glbWorker;
 }
 
-export function loadGlbMeshDataInWorker(url, { signal } = {}) {
+export function loadGlbMeshDataInWorker(url, { signal, includeSelectorBundle = false } = {}) {
   const worker = ensureGlbWorker();
   if (!worker) {
     return null;
@@ -86,9 +90,10 @@ export function loadGlbMeshDataInWorker(url, { signal } = {}) {
     pendingRequests.set(id, {
       resolve,
       reject,
-      cleanup
+      cleanup,
+      includeSelectorBundle: Boolean(includeSelectorBundle)
     });
     signal?.addEventListener?.("abort", abort, { once: true });
-    worker.postMessage({ type: "loadGlb", id, url });
+    worker.postMessage({ type: "loadGlb", id, url, includeSelectorBundle: Boolean(includeSelectorBundle) });
   });
 }

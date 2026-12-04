@@ -55,6 +55,9 @@ _ALIAS = {"pl": "plane", "cy": "cylinder", "co": "cone", "cn": "cone",
 # the component extract, so a single slot is sufficient and avoids mixing parts.
 # Rows: (st, area, cx, cy, cz, rid)
 _SOURCE: list[tuple[int, float, float, float, float, int]] = []
+_SOURCE_BY_ST: dict[int, list[tuple[int, float, float, float, float, int]]] = {}
+_SOURCE_TYPE6: list[tuple[int, float, float, float, float, int]] = []
+_DIRECT_FACE_IDS: dict[int, int] = {}
 _SOURCE_KEY = ""
 _LOCK = threading.Lock()
 
@@ -109,7 +112,45 @@ def _st_of(text) -> int:
     return _STMAP.get(value, 99)
 
 
-def _shape_records(shape, model, transfer_reader, defs) -> list[tuple[int, float, float, float, float, int]]:
+def _rebuild_source_buckets(
+    rows: list[tuple[int, float, float, float, float, int]],
+) -> tuple[
+    dict[int, list[tuple[int, float, float, float, float, int]]],
+    list[tuple[int, float, float, float, float, int]],
+]:
+    by_st: dict[int, list[tuple[int, float, float, float, float, int]]] = {}
+    type6: list[tuple[int, float, float, float, float, int]] = []
+    for row in rows:
+        if row[0] == 6:
+            type6.append(row)
+        by_st.setdefault(row[0], []).append(row)
+    return by_st, type6
+
+
+def _build_entity_rank_map(model, nb: int) -> dict[object, int] | None:
+    """Map STEP entity handle -> 1-based definition rank in O(N).
+
+    Returns None when the OCP handle type is unhashable so the caller can fall
+    back to linear scan.
+    """
+    rank_map: dict[object, int] = {}
+    try:
+        for i in range(1, nb + 1):
+            rank_map[model.Entity(i)] = i
+        return rank_map
+    except TypeError:
+        return None
+
+
+def _shape_records(
+    shape,
+    model,
+    transfer_reader,
+    defs,
+    *,
+    entity_rank: dict[object, int] | None = None,
+    direct_face_ids: dict[int, int] | None = None,
+) -> list[tuple[int, float, float, float, float, int]]:
     """(st, area, cx, cy, cz, real #id) for every face of one shape."""
     face_map = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
@@ -128,15 +169,28 @@ def _shape_records(shape, model, transfer_reader, defs) -> list[tuple[int, float
             item = None
         rid = 0
         if item is not None:
-            for i in range(1, nb + 1):
+            if entity_rank is not None:
                 try:
-                    if model.Entity(i) == item:
-                        rid = defs[i - 1][0] if i <= len(defs) else 0
-                        break
-                except Exception:  # noqa: BLE001
-                    continue
+                    rank = entity_rank.get(item)
+                except TypeError:
+                    rank = None
+                if rank is not None and 1 <= rank <= len(defs):
+                    rid = defs[rank - 1][0]
+            else:
+                for i in range(1, nb + 1):
+                    try:
+                        if model.Entity(i) == item:
+                            rid = defs[i - 1][0] if i <= len(defs) else 0
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
         try:
             f = TopoDS.Face_s(face)
+            if direct_face_ids is not None and rid > 0:
+                try:
+                    direct_face_ids[hash(f)] = int(rid)
+                except TypeError:
+                    pass
             adaptor = BRepAdaptor_Surface(f)
             st = int(adaptor.GetType())
             props = GProp_GProps()
@@ -154,7 +208,7 @@ def record_from_session(step_path, reader, prototype_shapes: dict[int, object]) 
     ``reader`` is a STEPCAFControl_Reader (its inner STEPControl reader holds the
     transferred model) or a plain STEPControl_Reader (fallback load path).
     """
-    global _SOURCE, _SOURCE_KEY
+    global _SOURCE, _SOURCE_BY_ST, _SOURCE_TYPE6, _DIRECT_FACE_IDS, _SOURCE_KEY
     if not enabled() or not prototype_shapes:
         return
     try:
@@ -164,12 +218,28 @@ def record_from_session(step_path, reader, prototype_shapes: dict[int, object]) 
         defs = build_definition_index(str(step_path))
         if not defs:
             return
+        nb = int(model.NbEntities())
+        entity_rank = _build_entity_rank_map(model, nb) if nb <= _MAX_ENTITIES else None
         records: list[tuple[int, float, float, float, float, int]] = []
+        direct_face_ids: dict[int, int] = {}
         for _key, shape in prototype_shapes.items():
-            records.extend(_shape_records(shape, model, transfer_reader, defs))
+            records.extend(
+                _shape_records(
+                    shape,
+                    model,
+                    transfer_reader,
+                    defs,
+                    entity_rank=entity_rank,
+                    direct_face_ids=direct_face_ids,
+                )
+            )
         if records:
+            by_st, type6 = _rebuild_source_buckets(records)
             with _LOCK:
                 _SOURCE = records
+                _SOURCE_BY_ST = by_st
+                _SOURCE_TYPE6 = type6
+                _DIRECT_FACE_IDS = direct_face_ids
                 _SOURCE_KEY = os.path.abspath(str(step_path))
     except Exception:  # noqa: BLE001 — fail open, never break loading
         return
@@ -180,15 +250,26 @@ def has_source_index() -> bool:
         return bool(_SOURCE)
 
 
-def entity_id_for_face(surface_type, area: float, center) -> int:
-    """Fingerprint lookup for a component face row (tolerant nearest neighbour).
+def entity_id_for_face(
+    surface_type,
+    area: float,
+    center,
+    *,
+    face_hash: int | None = None,
+) -> int:
+    """Entity id lookup for a component face row.
 
-    ``surface_type`` is the cadgen manifest value (string or short code); ``area``
-    and ``center`` are the manifest values for that row, i.e. computed on the same
-    geometry the source index was built from (modulo mesh vs analytic).
+    Checks direct OCP face-hash mapping first (O(1), exact when the face lives
+    on the same in-process shape session), then falls back to tolerant
+    nearest-neighbour geometric fingerprint lookup bucketed by surface type.
     """
     if not enabled():
         return 0
+    if face_hash is not None:
+        with _LOCK:
+            direct = _DIRECT_FACE_IDS.get(int(face_hash))
+        if direct and direct > 0:
+            return int(direct)
     st = _st_of(surface_type)
     try:
         area = float(area)
@@ -196,25 +277,47 @@ def entity_id_for_face(surface_type, area: float, center) -> int:
     except (TypeError, ValueError, IndexError):
         return 0
     with _LOCK:
-        source = _SOURCE
-    if not source:
+        st_rows = _SOURCE_BY_ST.get(st, ())
+        type6_rows = _SOURCE_TYPE6 if st != 6 else ()
+        has_source = bool(_SOURCE)
+    if not has_source:
         return 0
-    cands = [row for row in source if row[0] == st or (st != 6 and row[0] == 6)]
-    if not cands:
+    if not st_rows and not type6_rows:
         return 0
-    scored = []
-    for row_st, row_area, row_cx, row_cy, row_cz, rid in cands:
-        rel = abs(area - row_area) / max(row_area, 1e-9)
-        dist = ((cx - row_cx) ** 2 + (cy - row_cy) ** 2 + (cz - row_cz) ** 2) ** 0.5
-        scored.append((rel + dist, rel, dist, rid))
-    scored.sort(key=lambda item: item[0])
-    best = scored[0]
-    if best[1] > REL_AREA or best[2] > ABS_CENTER:
+    cands = (*st_rows, *type6_rows) if type6_rows else st_rows
+    best_score = float("inf")
+    best_rel = float("inf")
+    best_dist = float("inf")
+    best_rid = 0
+    second_score = float("inf")
+    second_rel = float("inf")
+    second_dist = float("inf")
+    second_rid = 0
+    for _row_st, row_area, row_cx, row_cy, row_cz, rid in cands:
+        rel = abs(area - row_area) / (row_area if row_area > 1e-9 else 1e-9)
+        dx = cx - row_cx
+        dy = cy - row_cy
+        dz = cz - row_cz
+        dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+        score = rel + dist
+        if score < best_score:
+            second_score, second_rel, second_dist, second_rid = (
+                best_score, best_rel, best_dist, best_rid
+            )
+            best_score, best_rel, best_dist, best_rid = score, rel, dist, rid
+        elif score < second_score:
+            second_score, second_rel, second_dist, second_rid = score, rel, dist, rid
+    if best_rel > REL_AREA or best_dist > ABS_CENTER:
         return 0  # gap: not the same face -> fail safe
-    if len(scored) > 1 and scored[1][0] - best[0] < _AMB_GAP and scored[1][3] != best[3] \
-            and scored[1][1] <= REL_AREA and scored[1][2] <= ABS_CENTER:
+    if (
+        second_score < float("inf")
+        and second_score - best_score < _AMB_GAP
+        and second_rid != best_rid
+        and second_rel <= REL_AREA
+        and second_dist <= ABS_CENTER
+    ):
         return 0  # ambiguous (e.g. symmetric faces) -> never guess
-    return int(best[3]) if best[3] > 0 else 0
+    return int(best_rid) if best_rid > 0 else 0
 
 
 def cache_payload() -> list[list[float]]:
@@ -227,7 +330,7 @@ def register_cached(payload) -> None:
     """Restore a source index persisted in the scene cache (BinTools reload path has
     no live reader). Only fills the slot when it is empty, so a fresh source load
     always wins."""
-    global _SOURCE
+    global _SOURCE, _SOURCE_BY_ST, _SOURCE_TYPE6, _DIRECT_FACE_IDS
     if not enabled() or not payload:
         return
     try:
@@ -237,16 +340,23 @@ def register_cached(payload) -> None:
         return
     if not rows:
         return
+    by_st, type6 = _rebuild_source_buckets(rows)
     with _LOCK:
         if not _SOURCE:
             _SOURCE = rows
+            _SOURCE_BY_ST = by_st
+            _SOURCE_TYPE6 = type6
+            _DIRECT_FACE_IDS = {}
 
 
 def clear() -> None:
     """Drop cached state (worker recycle)."""
-    global _SOURCE, _SOURCE_KEY
+    global _SOURCE, _SOURCE_BY_ST, _SOURCE_TYPE6, _DIRECT_FACE_IDS, _SOURCE_KEY
     with _LOCK:
         _SOURCE = []
+        _SOURCE_BY_ST = {}
+        _SOURCE_TYPE6 = []
+        _DIRECT_FACE_IDS = {}
         _SOURCE_KEY = ""
     with _DEFS_LOCK:
         _DEFS.clear()

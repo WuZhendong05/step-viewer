@@ -13,6 +13,7 @@ assembly manifest from the package at read time (see the design doc, sec. 6/8).
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -33,10 +34,17 @@ from cadgen.coordination import (
     require_write_lock,
     resolve as resolve_progress,
 )
-from cadgen.step_export import build_build123d_step_scene
 from cadgen._internal.step_scene import (
+    LoadedStepScene,
+    OccurrenceNode,
+    SelectorOptions,
+    _identity_transform_matrix,
+    _located_shape,
+    _shape_hash as _occt_shape_hash,
+    _unlocated_shape as _occt_unlocated_shape,
     extract_selectors_from_scene,
     mesh_step_scene,
+    scene_leaf_occurrences,
 )
 
 PACKAGE_KIND = "assembly-package"
@@ -361,6 +369,209 @@ def _component_build_worker_count(missing_count: int) -> int:
     return max(1, min((os.cpu_count() or 2) - 2, missing_count, 8))
 
 
+def _glb_gzip_level() -> int:
+    raw = str(os.environ.get("CADGEN_GLB_GZIP_LEVEL", "3")).strip()
+    try:
+        level = int(raw)
+    except ValueError:
+        return 3
+    return max(0, min(9, level))
+
+
+def _mesh_parallel_enabled(*, in_pool_worker: bool = False) -> bool:
+    raw = os.environ.get("CADGEN_MESH_PARALLEL", "").strip().lower()
+    if raw in {"0", "false", "no"}:
+        return False
+    if raw in {"1", "true", "yes"}:
+        return True
+    return not in_pool_worker
+
+
+def _write_glb_gzip_sidecar(out_glb: Path) -> None:
+    level = _glb_gzip_level()
+    if level <= 0 or not out_glb.is_file():
+        return
+    gz_path = out_glb.with_name(f"{out_glb.name}.gz")
+    tmp_path = out_glb.with_name(f"{out_glb.name}.gz.tmp{os.getpid()}")
+    try:
+        compressed = gzip.compress(out_glb.read_bytes(), compresslevel=level)
+        tmp_path.write_bytes(compressed)
+        os.replace(tmp_path, gz_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _raw_occt_brep_bytes(topo_shape: Any) -> bytes:
+    """Location-stripped binary BREP of a raw OCCT ``TopoDS_Shape``."""
+    import io
+
+    from OCP.BinTools import BinTools, BinTools_FormatVersion
+    from OCP.TopLoc import TopLoc_Location
+
+    stream = io.BytesIO()
+    BinTools.Write_s(
+        topo_shape.Located(TopLoc_Location()),
+        stream,
+        False,
+        False,
+        BinTools_FormatVersion.BinTools_FormatVersion_CURRENT,
+    )
+    return stream.getvalue()
+
+
+def _raw_occt_content_hash_and_bytes(topo_shape: Any) -> tuple[str, bytes]:
+    brep = _raw_occt_brep_bytes(topo_shape)
+    return hashlib.sha256(brep).hexdigest(), brep
+
+
+def _occt_bbox_from_shape(topo_shape: Any) -> dict[str, list[float]] | None:
+    try:
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+
+        box = Bnd_Box()
+        BRepBndLib.Add_s(topo_shape, box, False)
+        if box.IsVoid():
+            return None
+        xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
+        return {
+            "min": [float(xmin), float(ymin), float(zmin)],
+            "max": [float(xmax), float(ymax), float(zmax)],
+        }
+    except Exception:
+        return None
+
+
+def _build_occt_component_glb_from_shape(
+    topo_shape: Any,
+    out_glb: Path,
+    *,
+    cad_ref: str,
+    linear_deflection: float,
+    angular_deflection: float,
+    name: str | None = None,
+    color: tuple[float, float, float, float] | None = None,
+    face_colors: Mapping[int, tuple[float, float, float, float]] | None = None,
+    parallel: bool = False,
+) -> Path:
+    """Pure-OCP component GLB builder (no ``build123d`` import, no XCAF doc)."""
+    from OCP.TopLoc import TopLoc_Location
+
+    out_glb.parent.mkdir(parents=True, exist_ok=True)
+    placeholder = out_glb.with_suffix(".step")
+    unlocated = _occt_unlocated_shape(topo_shape)
+    proto_key = _occt_shape_hash(unlocated)
+    node = OccurrenceNode(
+        path=(1,),
+        name=name,
+        source_name=name,
+        transform=_identity_transform_matrix(),
+        prototype_key=proto_key,
+        local_transform=_identity_transform_matrix(),
+        color=color,
+        location=TopLoc_Location(),
+        children=[],
+    )
+    scene = LoadedStepScene(
+        step_path=placeholder,
+        roots=[node],
+        prototype_shapes={proto_key: unlocated},
+        prototype_names={proto_key: name} if name else {},
+        prototype_colors={proto_key: color} if color is not None else {},
+        prototype_face_colors={proto_key: dict(face_colors)} if face_colors else {},
+    )
+    sel_options = SelectorOptions(
+        linear_deflection=linear_deflection,
+        angular_deflection=angular_deflection,
+        relative=False,
+    )
+    mesh_step_scene(
+        scene,
+        linear_deflection=linear_deflection,
+        angular_deflection=angular_deflection,
+        relative=False,
+        parallel=parallel,
+    )
+    bundle = extract_selectors_from_scene(scene, cad_ref=cad_ref, options=sel_options)
+    for key in COMPONENT_PROVENANCE_KEYS:
+        bundle.manifest.pop(key, None)
+    stats = bundle.manifest.get("stats")
+    if isinstance(stats, dict):
+        stats.pop("timingMs", None)
+    export_assembly_glb_from_scene(
+        placeholder,
+        scene,
+        target_path=out_glb,
+        linear_deflection=linear_deflection,
+        angular_deflection=angular_deflection,
+        selector_bundle=bundle,
+    )
+    return out_glb
+
+
+def _write_occt_component_glb_atomic(
+    topo_shape: Any,
+    out_glb: Path,
+    *,
+    cad_ref: str,
+    linear_deflection: float,
+    angular_deflection: float,
+    name: str | None = None,
+    color: tuple[float, float, float, float] | None = None,
+    face_colors: Mapping[int, tuple[float, float, float, float]] | None = None,
+    parallel: bool = False,
+) -> Path:
+    temp_path = out_glb.with_name(f"{out_glb.name}.tmp{os.getpid()}")
+    try:
+        _build_occt_component_glb_from_shape(
+            topo_shape,
+            temp_path,
+            cad_ref=cad_ref,
+            linear_deflection=linear_deflection,
+            angular_deflection=angular_deflection,
+            name=name,
+            color=color,
+            face_colors=face_colors,
+            parallel=parallel,
+        )
+        os.replace(temp_path, out_glb)
+        _write_glb_gzip_sidecar(out_glb)
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return out_glb
+
+
+def _build_occt_component_glb_worker(
+    args: tuple[bytes, str, str, float, float],
+) -> tuple[str, str | None]:
+    """Process-pool entry using pure OCP ``BinTools`` (no ``build123d`` import)."""
+    import io
+
+    from OCP.BinTools import BinTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    payload, cid, out_glb, linear_deflection, angular_deflection = args
+    try:
+        try:
+            topo = TopoDS_Shape()
+            BinTools.Read_s(topo, io.BytesIO(payload))
+            if topo.IsNull():
+                raise RuntimeError("component BREP payload deserialized to a null shape")
+        except Exception as exc:  # noqa: BLE001
+            return (cid, f"{PAYLOAD_UNREADABLE}: {type(exc).__name__}: {exc}")
+        _write_occt_component_glb_atomic(
+            topo,
+            Path(out_glb),
+            cad_ref=cid,
+            linear_deflection=linear_deflection,
+            angular_deflection=angular_deflection,
+            parallel=_mesh_parallel_enabled(in_pool_worker=True),
+        )
+        return (cid, None)
+    except Exception as exc:  # noqa: BLE001
+        return (cid, f"{type(exc).__name__}: {exc}")
+
+
 def _write_component_glb_atomic(
     shape: Any,
     out_glb: Path,
@@ -368,6 +579,7 @@ def _write_component_glb_atomic(
     cad_ref: str,
     linear_deflection: float,
     angular_deflection: float,
+    parallel: bool = False,
 ) -> Path:
     """Build to a sibling temp file and rename into place, so a killed build
     never leaves a truncated ``<cid>.glb`` that a later run would trust as a
@@ -380,8 +592,10 @@ def _write_component_glb_atomic(
             cad_ref=cad_ref,
             linear_deflection=linear_deflection,
             angular_deflection=angular_deflection,
+            parallel=parallel,
         )
         os.replace(temp_path, out_glb)
+        _write_glb_gzip_sidecar(out_glb)
     finally:
         temp_path.unlink(missing_ok=True)
     return out_glb
@@ -394,6 +608,7 @@ def build_component_glb_from_shape(
     cad_ref: str,
     linear_deflection: float,
     angular_deflection: float,
+    parallel: bool = False,
 ) -> Path:
     """Mesh an in-memory part shape (in its local frame) to a *clean* component GLB.
 
@@ -402,6 +617,8 @@ def build_component_glb_from_shape(
     STEP_TOPOLOGY is stripped of all source provenance (see ``COMPONENT_PROVENANCE_KEYS``)
     so the component is a pure function of geometry + mesh tolerances — byte-deterministic
     and content-addressable. Provenance lives on the per-model descriptor, not the leaf."""
+    from cadgen.step_export import build_build123d_step_scene
+
     out_glb.parent.mkdir(parents=True, exist_ok=True)
     placeholder = out_glb.with_suffix(".step")
     # The shape arrives LOCATED (the occurrence is ``part.moved(transform)``). Strip the location
@@ -411,14 +628,19 @@ def build_component_glb_from_shape(
     # this the node bakes the occurrence placement, double-placing it at compose time and giving
     # a shared (deduped) component only its first occurrence's position.
     scene = build_build123d_step_scene(_unlocated_shape(shape), placeholder)
+    sel_options = SelectorOptions(
+        linear_deflection=linear_deflection,
+        angular_deflection=angular_deflection,
+        relative=False,
+    )
     mesh_step_scene(
         scene,
         linear_deflection=linear_deflection,
         angular_deflection=angular_deflection,
         relative=False,
-        parallel=False,
+        parallel=parallel,
     )
-    bundle = extract_selectors_from_scene(scene, cad_ref=cad_ref)
+    bundle = extract_selectors_from_scene(scene, cad_ref=cad_ref, options=sel_options)
     for key in COMPONENT_PROVENANCE_KEYS:
         bundle.manifest.pop(key, None)
     # Non-deterministic build timing would defeat content-addressing — drop it; the
@@ -772,7 +994,343 @@ def build_package_from_compound(
     for stale in comp_dir.glob("*.glb"):
         if stale.name not in referenced:
             stale.unlink(missing_ok=True)
+            stale.with_name(f"{stale.name}.gz").unlink(missing_ok=True)
             pruned += 1
+    referenced_gz = {f"{cid}.glb.gz" for cid in components}
+    for stale_gz in comp_dir.glob("*.glb.gz"):
+        if stale_gz.name not in referenced_gz:
+            stale_gz.unlink(missing_ok=True)
+    return {
+        "occurrences": len(occurrences),
+        "unique_components": len(components),
+        "components_built": len(built),
+        "components_reused": len(reused),
+        "components_pruned": pruned,
+    }
+
+
+def build_package_from_step_scene(
+    scene: LoadedStepScene,
+    *,
+    package_dir: Path,
+    root_name: str,
+    single_component: bool = False,
+    force: bool = False,
+    provenance: Mapping[str, Any] | None = None,
+    linear_deflection: float = DEFAULT_MESH_TOLERANCE,
+    angular_deflection: float = DEFAULT_MESH_ANGULAR_TOLERANCE,
+    progress: Any | None = None,
+) -> dict[str, Any]:
+    """Pure-OCP render-package builder directly from an already-loaded ``LoadedStepScene``.
+
+    Eliminates both the duplicate ``build123d.import_step`` parse and the
+    9.5 s / 188 MB ``build123d`` import on imported STEP builds while emitting
+    the exact same descriptor + content-addressed component GLB package layout.
+    """
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    package_dir = Path(package_dir)
+    progress = resolve_progress(progress)
+    require_write_lock(package_dir)
+
+    comp_dir = package_dir / COMPONENT_DIRNAME
+    comp_dir.mkdir(parents=True, exist_ok=True)
+
+    def _component_ref(cid: str) -> str:
+        return os.path.relpath(comp_dir / f"{cid}.glb", package_dir).replace(os.sep, "/")
+
+    occurrences: list[dict[str, Any]] = []
+    components: dict[str, dict[str, Any]] = {}
+    # cid -> (topo_shape, name, color, face_colors)
+    component_specs: dict[str, tuple[Any, str | None, Any, Mapping[int, Any] | None]] = {}
+    hash_memo: dict[int, tuple[str, bytes]] = {}
+    brep_bytes_by_cid: dict[str, bytes] = {}
+    world_shapes_for_bbox: list[Any] = []
+
+    def _retain_payload_brep(content_hash: str, brep: bytes) -> None:
+        cid = _component_id(content_hash)
+        if cid not in brep_bytes_by_cid and (force or not (comp_dir / f"{cid}.glb").exists()):
+            brep_bytes_by_cid[cid] = brep
+
+    def _register_leaf(
+        topo_shape: Any,
+        *,
+        occ_id: str,
+        name: str,
+        transform: list[float],
+        color: tuple[float, float, float, float] | None = None,
+        face_colors: Mapping[int, tuple[float, float, float, float]] | None = None,
+        memo_key: int | None = None,
+    ) -> dict[str, Any]:
+        cached_hash = hash_memo.get(memo_key) if memo_key is not None else None
+        if cached_hash is not None:
+            content_hash, brep = cached_hash
+        else:
+            content_hash, brep = _raw_occt_content_hash_and_bytes(topo_shape)
+            if memo_key is not None:
+                hash_memo[memo_key] = (content_hash, brep)
+        _retain_payload_brep(content_hash, brep)
+        cid = _component_id(content_hash)
+        component_specs.setdefault(cid, (topo_shape, name, color, face_colors))
+        components.setdefault(cid, {"glb": _component_ref(cid), "contentHash": content_hash})
+        occurrence: dict[str, Any] = {
+            "id": occ_id,
+            "name": name,
+            "component": cid,
+            "transform": transform,
+        }
+        if color is not None:
+            occurrence["color"] = [float(c) for c in color]
+        occurrences.append(occurrence)
+        progress.advance(detail=name)
+        return {
+            "id": occ_id,
+            "name": name,
+            "nodeType": "part",
+            "leafPartIds": [occ_id],
+            "children": [],
+        }
+
+    assembly_root: dict[str, Any] | None = None
+    progress.phase(PHASE_PACKAGE)
+
+    if single_component:
+        leaves = [
+            leaf
+            for leaf in scene_leaf_occurrences(scene)
+            if leaf.prototype_key is not None and leaf.prototype_key in scene.prototype_shapes
+        ]
+        if not leaves:
+            raise RuntimeError(f"model {root_name!r} has no geometry to package")
+        for leaf in leaves:
+            world_shapes_for_bbox.append(
+                _located_shape(scene.prototype_shapes[leaf.prototype_key], leaf.location)
+            )
+        if len(leaves) == 1:
+            leaf = leaves[0]
+            proto_key = leaf.prototype_key
+            assert proto_key is not None
+            proto_shape = scene.prototype_shapes[proto_key]
+            proto_name = (
+                leaf.name
+                or leaf.source_name
+                or scene.prototype_names.get(proto_key)
+                or root_name
+            )
+            proto_color = leaf.color or scene.prototype_colors.get(proto_key)
+            proto_face_colors = scene.prototype_face_colors.get(proto_key)
+            _register_leaf(
+                proto_shape,
+                occ_id="o1.1",
+                name=str(proto_name),
+                transform=[float(v) for v in leaf.transform],
+                color=proto_color,
+                face_colors=proto_face_colors,
+                memo_key=proto_key,
+            )
+        else:
+            builder = BRep_Builder()
+            compound = TopoDS_Compound()
+            builder.MakeCompound(compound)
+            for shape in world_shapes_for_bbox:
+                builder.Add(compound, shape)
+            first_leaf = leaves[0]
+            first_key = first_leaf.prototype_key
+            proto_name = root_name
+            proto_color = first_leaf.color or (
+                scene.prototype_colors.get(first_key) if first_key is not None else None
+            )
+            _register_leaf(
+                compound,
+                occ_id="o1.1",
+                name=str(proto_name),
+                transform=list(_identity_transform_matrix()),
+                color=proto_color,
+                face_colors=None,
+            )
+    else:
+        def _walk_scene_node(node: OccurrenceNode) -> dict[str, Any] | None:
+            occ_id = "o" + ".".join(str(seg) for seg in node.path)
+            if node.prototype_key is not None and node.prototype_key in scene.prototype_shapes:
+                proto_key = node.prototype_key
+                proto_shape = scene.prototype_shapes[proto_key]
+                world_shapes_for_bbox.append(_located_shape(proto_shape, node.location))
+                occ_name = str(
+                    node.name
+                    or node.source_name
+                    or scene.prototype_names.get(proto_key)
+                    or f"part_{occ_id}"
+                )
+                occ_color = node.color or scene.prototype_colors.get(proto_key)
+                return _register_leaf(
+                    proto_shape,
+                    occ_id=occ_id,
+                    name=occ_name,
+                    transform=[float(v) for v in node.transform],
+                    color=occ_color,
+                    face_colors=scene.prototype_face_colors.get(proto_key),
+                    memo_key=proto_key,
+                )
+            child_nodes = [
+                child_res
+                for child in node.children
+                if (child_res := _walk_scene_node(child)) is not None
+            ]
+            if not child_nodes:
+                return None
+            return {
+                "id": occ_id,
+                "name": str(node.name or node.source_name or occ_id),
+                "nodeType": "subassembly",
+                "leafPartIds": [leaf_id for cn in child_nodes for leaf_id in cn["leafPartIds"]],
+                "children": child_nodes,
+            }
+
+        root_children = [
+            res for root in scene.roots if (res := _walk_scene_node(root)) is not None
+        ]
+        if len(root_children) == 1 and len(scene.roots) == 1:
+            assembly_root = root_children[0]
+            assembly_root["nodeType"] = "assembly"
+        else:
+            assembly_root = {
+                "id": "o0",
+                "name": root_name,
+                "nodeType": "assembly",
+                "leafPartIds": [leaf_id for cn in root_children for leaf_id in cn["leafPartIds"]],
+                "children": root_children,
+            }
+
+    if not occurrences:
+        raise RuntimeError(f"model {root_name!r} has no geometry to package")
+
+    built: list[str] = []
+    reused: list[str] = []
+    missing: list[str] = []
+    for cid in component_specs:
+        glb_path = comp_dir / f"{cid}.glb"
+        if glb_path.exists() and not force:
+            if not glb_path.with_name(f"{glb_path.name}.gz").exists():
+                _write_glb_gzip_sidecar(glb_path)
+            reused.append(cid)
+        else:
+            missing.append(cid)
+
+    workers = _component_build_worker_count(len(missing))
+    progress.phase(PHASE_COMPONENTS, total=len(missing))
+    if workers > 1:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        payloads = [
+            (
+                brep_bytes_by_cid.get(cid) or _raw_occt_brep_bytes(component_specs[cid][0]),
+                cid,
+                str(comp_dir / f"{cid}.glb"),
+                linear_deflection,
+                angular_deflection,
+            )
+            for cid in missing
+        ]
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+        ) as pool:
+            futures = {
+                pool.submit(_build_occt_component_glb_worker, args): args[1] for args in payloads
+            }
+            errors_by_cid: dict[str, str | None] = {}
+            for future in as_completed(futures):
+                built_cid, error = future.result()
+                errors_by_cid[built_cid] = error
+                progress.advance(detail=built_cid)
+        for cid in missing:
+            error = errors_by_cid[cid]
+            if error is not None and error.startswith(PAYLOAD_UNREADABLE):
+                topo_shape, comp_name, comp_color, comp_face_colors = component_specs[cid]
+                _write_occt_component_glb_atomic(
+                    topo_shape,
+                    comp_dir / f"{cid}.glb",
+                    cad_ref=cid,
+                    linear_deflection=linear_deflection,
+                    angular_deflection=angular_deflection,
+                    name=comp_name,
+                    color=comp_color,
+                    face_colors=comp_face_colors,
+                    parallel=_mesh_parallel_enabled(in_pool_worker=False),
+                )
+                built.append(cid)
+                continue
+            if error is not None:
+                raise RuntimeError(f"component {cid} build failed: {error}")
+            built.append(cid)
+    else:
+        use_parallel = _mesh_parallel_enabled(in_pool_worker=False)
+        for cid in missing:
+            topo_shape, comp_name, comp_color, comp_face_colors = component_specs[cid]
+            _write_occt_component_glb_atomic(
+                topo_shape,
+                comp_dir / f"{cid}.glb",
+                cad_ref=cid,
+                linear_deflection=linear_deflection,
+                angular_deflection=angular_deflection,
+                name=comp_name,
+                color=comp_color,
+                face_colors=comp_face_colors,
+                parallel=use_parallel,
+            )
+            built.append(cid)
+            progress.advance(detail=cid)
+
+    progress.phase(PHASE_FINALIZE)
+    descriptor: dict[str, Any] = dict(provenance or {})
+    descriptor.update(
+        {
+            "kind": PACKAGE_KIND,
+            "packageSchemaVersion": PACKAGE_SCHEMA_VERSION,
+            "rootName": root_name,
+            "units": "mm",
+            "components": components,
+            "occurrences": occurrences,
+            "assemblyMates": [dict(mate) for mate in (getattr(scene, "assembly_mates", None) or [])],
+        }
+    )
+    if assembly_root is not None:
+        descriptor["assembly"] = {"root": assembly_root}
+
+    if len(world_shapes_for_bbox) == 1:
+        bbox_shape = world_shapes_for_bbox[0]
+    else:
+        builder = BRep_Builder()
+        bbox_shape = TopoDS_Compound()
+        builder.MakeCompound(bbox_shape)
+        for s in world_shapes_for_bbox:
+            builder.Add(bbox_shape, s)
+    bbox = _occt_bbox_from_shape(bbox_shape)
+    if bbox is not None:
+        descriptor["bbox"] = bbox
+
+    stats = dict(descriptor.get("stats") or {})
+    stats.setdefault("occurrenceCount", len(occurrences))
+    stats.setdefault("shapeCount", len(occurrences))
+    descriptor["stats"] = stats
+    package_dir.mkdir(parents=True, exist_ok=True)
+    _descriptor_tmp = package_dir / f".{DESCRIPTOR_NAME}.tmp{os.getpid()}"
+    _descriptor_tmp.write_text(json.dumps(descriptor))
+    os.replace(_descriptor_tmp, package_dir / DESCRIPTOR_NAME)
+    (package_dir / TOPOLOGY_GLB_NAME).unlink(missing_ok=True)
+
+    referenced = {f"{cid}.glb" for cid in components}
+    referenced_gz = {f"{cid}.glb.gz" for cid in components}
+    pruned = 0
+    for stale in comp_dir.glob("*.glb"):
+        if stale.name not in referenced:
+            stale.unlink(missing_ok=True)
+            stale.with_name(f"{stale.name}.gz").unlink(missing_ok=True)
+            pruned += 1
+    for stale_gz in comp_dir.glob("*.glb.gz"):
+        if stale_gz.name not in referenced_gz:
+            stale_gz.unlink(missing_ok=True)
     return {
         "occurrences": len(occurrences),
         "unique_components": len(components),

@@ -493,8 +493,11 @@ class ApiServerTest(unittest.TestCase):
         job = self._poll(json.loads(data)["jobId"])
         self.assertEqual(job["status"], "failed")
         self.assertIn("url_too_large", job["error"])
-        # Proof the body never moved: the HEAD pre-check alone rejected it.
-        self.assertEqual(_StepHost.seen, ["HEAD /big.step"])
+        # Proof the body never moved: Content-Length on GET headers alone aborted before
+        # any temp file was created or body moved.
+        self.assertEqual(_StepHost.seen, ["GET /big.step"])
+        task_dir = os.path.join(self._tmp.name, job["jobId"])
+        self.assertEqual([n for n in os.listdir(task_dir) if n.startswith(".tmp-fetch-")], [])
 
     def test_stepurl_streaming_cap_when_length_is_withheld(self):
         # Content-Length is a remote CLAIM. With it withheld the cap must still hold

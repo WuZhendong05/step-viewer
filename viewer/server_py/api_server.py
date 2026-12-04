@@ -80,11 +80,15 @@ from urllib.parse import quote, unquote, urlsplit
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from server_py import backend as backend_mod
+    from server_py import cache_store
     from server_py import server_info as server_info_mod
+    from server_py import timing as timing_mod
     from server_py.encoding import compact_json, url_search_params_encode
 else:
     from . import backend as backend_mod
+    from . import cache_store
     from . import server_info as server_info_mod
+    from . import timing as timing_mod
     from .encoding import compact_json, url_search_params_encode
 
 DEFAULT_API_PORT = 8420
@@ -554,45 +558,15 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _head_url(url: str):
-    """Best-effort HEAD: lets an oversized file be rejected before any bytes move.
-
-    Non-fatal by design (some hosts answer 405/403 to HEAD) — the GET still decides.
-    """
-    req = urllib.request.Request(url, method="HEAD",
-                                 headers={"User-Agent": _URL_USER_AGENT, "Accept": "*/*"})
-    opener = urllib.request.build_opener(_GuardedRedirectHandler)
-    try:
-        with opener.open(req, timeout=min(_Ctx.url_timeout, _URL_HEAD_TIMEOUT)) as resp:
-            return resp.headers
-    except Exception:  # noqa: BLE001 — an optimisation, never a gate
-        return None
-
-
 def _download_step(url: str, dest_dir: str, explicit_name: str) -> tuple[str, str]:
     """Stream a stepUrl into ``dest_dir/.tmp-fetch-*``; return (temp_path, landing_name).
 
-    The size cap is enforced WHILE streaming because Content-Length is a remote
-    claim, and the temp file is removed on every failure so a half-written .step can
-    never end up looking like a landed part. ``land_downloaded_step`` then moves the
-    temp file into place, so the bytes are never buffered twice.
+    Opens a single GET request (saving the extra HEAD RTT), checks Content-Length
+    on the response headers before reading any body bytes, and enforces the cap
+    while streaming. ``land_downloaded_step`` then moves the temp file into place.
     """
     _check_url(url)
     limit = _Ctx.max_upload_bytes
-    declared_name = ""
-    headers = _head_url(url)
-    if headers is not None:
-        try:
-            declared_len = int(headers.get("content-length") or 0)
-        except (TypeError, ValueError):
-            declared_len = 0
-        if declared_len > limit:
-            raise _UrlFetchError("url_too_large",
-                                 f"remote file is {declared_len} bytes, limit is {limit}")
-        declared_name = headers.get_filename() or ""
-
-    name = _url_landing_name(url, declared_name, explicit_name)
-
     os.makedirs(dest_dir, exist_ok=True)
     tmp_path = os.path.join(dest_dir, f".tmp-fetch-{secrets.token_hex(6)}")
     opener = urllib.request.build_opener(_GuardedRedirectHandler)
@@ -601,18 +575,37 @@ def _download_step(url: str, dest_dir: str, explicit_name: str) -> tuple[str, st
     total = 0
     try:
         with opener.open(req, timeout=_Ctx.url_timeout) as resp:
+            resp_headers = resp.headers
+            if resp_headers is not None:
+                try:
+                    declared_len = int(resp_headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    declared_len = 0
+                if declared_len > limit:
+                    raise _UrlFetchError(
+                        "url_too_large",
+                        f"remote file is {declared_len} bytes, limit is {limit}",
+                    )
+                declared_name = resp_headers.get_filename() or ""
+            else:
+                declared_name = ""
+            name = _url_landing_name(url, declared_name, explicit_name)
             with open(tmp_path, "wb") as handle:
                 while True:
                     if time.monotonic() > deadline:
-                        raise _UrlFetchError("url_fetch_timeout",
-                                             f"download exceeded {_Ctx.url_timeout}s")
+                        raise _UrlFetchError(
+                            "url_fetch_timeout",
+                            f"download exceeded {_Ctx.url_timeout}s",
+                        )
                     chunk = resp.read(_URL_CHUNK_BYTES)
                     if not chunk:
                         break
                     total += len(chunk)
                     if total > limit:
-                        raise _UrlFetchError("url_too_large",
-                                             f"download exceeded {limit} bytes")
+                        raise _UrlFetchError(
+                            "url_too_large",
+                            f"download exceeded {limit} bytes",
+                        )
                     handle.write(chunk)
         if total == 0:
             raise _UrlFetchError("url_empty", "the URL returned an empty body")
@@ -661,34 +654,41 @@ def _prewarm_payload_ok(payload) -> bool:
     return payload.get("state") == "ready"
 
 
-def _prewarm_job(job_id: str, file_name: str) -> None:
+def _prewarm_job(
+    job_id: str,
+    file_name: str,
+    *,
+    step_path: str = "",
+    step_hash: str = "",
+) -> None:
     """Best-effort background GLB build + stepEntityId injection via the viewer.
 
-    Fires ``POST /__cad/artifact?task=<jobId>&file=<name>`` on the viewer so the
-    model is cached before the first user opens the URL. Failures never fail the
-    job: the lazy build on first open remains the fallback.
+    Fires ``POST /__cad/artifact?task=<jobId>&file=<name>&priority=prewarm`` on
+    the viewer so the model is cached before the first user opens the URL.
+    Publishes successful builds into the cross-task content cache.
     """
     _JOBS.set_prewarm(job_id, "running")
-    import time as _t
-
-    timing = os.environ.get("VIEWER_TIMING_LOG") == "1"
     try:
-        path = f"/__cad/artifact?task={quote(job_id)}&file={quote(file_name)}"
+        path = f"/__cad/artifact?task={quote(job_id)}&file={quote(file_name)}&priority=prewarm"
         req = urllib.request.Request(_Ctx.prewarm_url + path, method="POST")
-        t0 = _t.perf_counter()
+        t0 = time.perf_counter()
         with urllib.request.urlopen(req, timeout=_Ctx.prewarm_timeout) as resp:
             raw = resp.read()
-        t_http = _t.perf_counter()
+        t_http = time.perf_counter()
         payload = json.loads(raw.decode("utf-8") or "{}")
-        t_parse = _t.perf_counter()
-        if timing:
-            print(
-                f"[timing] prewarm http={t_http - t0:.3f}s parse={t_parse - t_http:.3f}s "
-                f"total={t_parse - t0:.3f}s bytes={len(raw)} state={payload.get('state')} "
-                f"job={job_id}",
-                file=sys.stderr,
-            )
+        t_parse = time.perf_counter()
+        timing_mod.log_timing(
+            "prewarm",
+            http=t_http - t0,
+            parse=t_parse - t_http,
+            total=t_parse - t0,
+            bytes=len(raw),
+            state=payload.get("state"),
+            job=job_id,
+        )
         if _prewarm_payload_ok(payload):
+            if step_path and step_hash:
+                cache_store.publish_to_cache(step_path, step_hash)
             _JOBS.set_prewarm(job_id, "ready")
         else:
             _JOBS.set_prewarm(job_id, "failed")
@@ -737,11 +737,15 @@ def _land_job(job_id: str, source: dict, features_bytes: bytes | None) -> None:
                 landing_name, temp_path, features_bytes,
                 host=_viewer_authority(), task_id=job_id,
             )
+            step_path = os.path.join(result["dir"], result["file"])
+            step_hash = cache_store.step_file_sha256(step_path)
         else:
             result = backend_mod.land_uploaded_step(
                 source["name"], source["data"], features_bytes,
                 host=_viewer_authority(), task_id=job_id,
             )
+            step_path = os.path.join(result["dir"], result["file"])
+            step_hash = cache_store.step_bytes_sha256(source["data"])
         _JOBS.set_landed(job_id, {
             "viewerUrl": _task_viewer_url(job_id, result["file"], result["features"]),
             "taskId": result["taskId"],
@@ -754,7 +758,22 @@ def _land_job(job_id: str, source: dict, features_bytes: bytes | None) -> None:
             _JOBS.set_features(job_id, "done")
         executor = _Ctx.prewarm_executor
         if _Ctx.prewarm and executor is not None:
-            executor.submit(_prewarm_job, job_id, result["file"])
+            hydrated = cache_store.try_hydrate_from_cache(
+                step_path,
+                step_hash,
+                require_entity_ids=bool(features_bytes),
+            )
+            if hydrated:
+                _JOBS.set_prewarm(job_id, "ready")
+                timing_mod.log_timing("prewarm_cache", hit=1, job=job_id)
+            else:
+                executor.submit(
+                    _prewarm_job,
+                    job_id,
+                    result["file"],
+                    step_path=step_path,
+                    step_hash=step_hash,
+                )
     except Exception as exc:  # noqa: BLE001 — a landing failure is a job failure, not a server crash
         _JOBS.set_failed(job_id, str(exc))
 
@@ -947,11 +966,17 @@ class Handler(BaseHTTPRequestHandler):
             if features_bytes is not None:
                 _validate_features_json(features_bytes)
             job = _JOBS.create(source=_job_source(source))
-            threading.Thread(
-                target=_land_job,
-                args=(job["jobId"], source, features_bytes),
-                daemon=True,
-            ).start()
+            if source["mode"] == "file":
+                # File bytes are already in memory (<1ms disk write): land synchronously
+                # so the first GET poll hits status=landed immediately while keeping the
+                # 202 {jobId, status:"received"} contract unchanged.
+                _land_job(job["jobId"], source, features_bytes)
+            else:
+                threading.Thread(
+                    target=_land_job,
+                    args=(job["jobId"], source, features_bytes),
+                    daemon=True,
+                ).start()
             self._send_json(202, {"jobId": job["jobId"], "status": "received"})
         except _TooLargeError as exc:
             self._send_json(413, {"error": str(exc)})
@@ -1070,6 +1095,36 @@ def main(argv=None):
                   f"returned URLs will not open until it is", file=sys.stderr)
 
     httpd = ThreadingHTTPServer((args.host, _Ctx.port), Handler)
+
+    def _start_optional_cache_pruner() -> None:
+        raw_gb = os.environ.get("VIEWER_GLB_CACHE_MAX_GB", "").strip()
+        raw_days = os.environ.get("VIEWER_GLB_CACHE_MAX_DAYS", "").strip()
+        if not raw_gb and not raw_days:
+            return
+        try:
+            max_bytes = int(float(raw_gb) * (1024 ** 3)) if raw_gb else None
+        except ValueError:
+            max_bytes = None
+        try:
+            max_days = float(raw_days) if raw_days else None
+        except ValueError:
+            max_days = None
+        if max_bytes is None and max_days is None:
+            return
+
+        def _prune_loop() -> None:
+            while True:
+                try:
+                    cache_store.prune_glb_caches(
+                        upload_root, max_bytes=max_bytes, max_age_days=max_days
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1800)
+
+        threading.Thread(target=_prune_loop, name="cad-glb-cache-pruner", daemon=True).start()
+
+    _start_optional_cache_pruner()
     print(f"CAD upload API listening on http://{args.host}:{_Ctx.port}/ (auth: on)")
     print(f"  uploads root: {upload_root}")
     print(f"  returned viewer URLs will advertise: {viewer_url}")

@@ -1,3 +1,7 @@
+import { entryAssetUrl } from "cadjs/lib/entryAssets.js";
+import { seedRenderJson } from "cadjs/lib/renderAssetClient.js";
+import { resolvePackageAssetUrl } from "../components/workbench/hooks/packageAssetUrl.js";
+
 const CAD_CATALOG_REFRESH_INTERVAL_MS = 2_000;
 const CAD_CATALOG_FETCH_TIMEOUT_MS = 10_000;
 const CAD_DIR_QUERY_PARAM = "dir";
@@ -9,6 +13,7 @@ const CAD_TASK_QUERY_PARAM = "task";
 // back to the address bar, history, or shared links.
 let _taskDir = "";
 let _taskResolvePromise = null;
+let _bootstrapState = null;
 
 function normalizeCadManifest(manifest) {
   if (!manifest || typeof manifest !== "object") {
@@ -106,6 +111,98 @@ function readSearchParam(name) {
 /** The opaque taskId of the current page, or "" when not in task mode. */
 export function readActiveTask() {
   return readSearchParam(CAD_TASK_QUERY_PARAM);
+}
+
+export function peekBootstrapServerInfo() {
+  return _bootstrapState?.server || null;
+}
+
+export function consumeBootstrapArtifactStatus(fileRef) {
+  if (!_bootstrapState?.artifact) {
+    return null;
+  }
+  const target = String(fileRef || "").trim();
+  const bootFile = String(_bootstrapState.file || "").trim();
+  if (bootFile && target && bootFile !== target && !target.endsWith(`/${bootFile}`)) {
+    return null;
+  }
+  const status = _bootstrapState.artifact;
+  _bootstrapState.artifact = null;
+  return status;
+}
+
+export function consumeBootstrapFeaturesPayload(featuresParam) {
+  if (!_bootstrapState?.features) {
+    return null;
+  }
+  const requested = String(featuresParam || "").trim();
+  const bootFeatures = String(_bootstrapState.featuresParam || "").trim();
+  if (bootFeatures && requested && bootFeatures !== requested) {
+    return null;
+  }
+  const payload = _bootstrapState.features;
+  _bootstrapState.features = null;
+  return payload;
+}
+
+export async function bootstrapTaskStartup() {
+  const task = readActiveTask();
+  if (!task || typeof window === "undefined") {
+    return false;
+  }
+  let payload = null;
+  try {
+    const preflight = window.__cadBootstrapPromise;
+    if (preflight) {
+      delete window.__cadBootstrapPromise;
+      payload = await preflight;
+    }
+    if (!payload) {
+      const url = `/__cad/bootstrap${window.location.search || `?task=${encodeURIComponent(task)}`}`;
+      const response = await fetchWithTimeout(
+        url,
+        { cache: "no-store" },
+        CAD_CATALOG_FETCH_TIMEOUT_MS,
+        "Timed out bootstrapping CAD task"
+      );
+      if (response.ok) {
+        payload = await response.json();
+      }
+    }
+  } catch {
+    payload = null;
+  }
+  if (!payload || typeof payload !== "object" || !payload.dir || !payload.catalog) {
+    return false;
+  }
+  _taskDir = String(payload.dir || "").trim();
+  const fileParam = readSearchParam(CAD_FILE_QUERY_PARAM);
+  const featuresParam = readSearchParam("features");
+  _bootstrapState = {
+    task,
+    file: fileParam,
+    featuresParam,
+    server: payload.server || null,
+    artifact: payload.artifact || null,
+    features: payload.features || null,
+  };
+  if (payload.assembly && payload.artifact?.state === "ready" && Array.isArray(payload.catalog?.entries)) {
+    const matchedEntry = payload.catalog.entries.find(
+      (entry) => !fileParam || entry?.rootRelativeFile === fileParam || entry?.file === fileParam
+    ) || payload.catalog.entries[0];
+    const glbUrl = matchedEntry ? entryAssetUrl(matchedEntry, "glb") : "";
+    const assemblyUrl = glbUrl ? resolvePackageAssetUrl(glbUrl, "assembly.json") : "";
+    if (assemblyUrl) {
+      seedRenderJson(assemblyUrl, payload.assembly);
+    }
+  }
+  publishCadManifest(payload.catalog, {
+    hydrated: true,
+    refreshing: false,
+    error: "",
+    activeDir: _taskDir,
+  });
+  return true;
 }
 
 /**
@@ -385,22 +482,30 @@ if (typeof window !== "undefined") {
     });
   };
 
-  // Resolve ?task= to its in-memory dir before the first catalog load (task mode).
-  ensureTaskResolved()
-    .catch((error) => {
-      if (import.meta.env.DEV) {
-        console.warn("Failed to resolve CAD task", error);
-      }
-    })
-    .finally(() => {
-      refreshCadCatalog().catch((error) => {
+  const activeTask = readActiveTask();
+  if (activeTask) {
+    bootstrapTaskStartup()
+      .then((ok) => {
+        if (ok) {
+          return;
+        }
+        return ensureTaskResolved().finally(() => refreshCadCatalog());
+      })
+      .catch((error) => {
         if (import.meta.env.DEV) {
-          console.warn("Failed to refresh CAD catalog", error);
+          console.warn("Failed to bootstrap CAD task", error);
         }
       });
+  } else {
+    refreshCadCatalog().catch((error) => {
+      if (import.meta.env.DEV) {
+        console.warn("Failed to refresh CAD catalog", error);
+      }
     });
+  }
 
-  if (!refreshLoopStarted) {
+  // Task mode displays a single landed task directory; avoid pointless 2s polling.
+  if (!refreshLoopStarted && !activeTask) {
     refreshLoopStarted = true;
     window.setInterval(() => {
       if (document.visibilityState !== "hidden") {

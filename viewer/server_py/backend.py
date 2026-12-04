@@ -355,12 +355,12 @@ class LocalAssetBackend:
             (artifact_mod.owns_dxf_entry, {
                 "validate": artifact_mod.validate_dxf_freshness,
                 "resolve_source": lambda file_ref, root: self.resolve_dxf_source(file_ref, root)["sourcePath"],
-                "build": self.generate_dxf_artifact,
+                "build": lambda f, force, r, c, priority=0: self.generate_dxf_artifact(f, force, r, c),
             }),
             (artifact_mod.owns_implicit_entry, {
                 "validate": artifact_mod.validate_implicit_freshness,
                 "resolve_source": lambda file_ref, root: self.resolve_implicit_source(file_ref, root)["sourcePath"],
-                "build": self.generate_implicit_artifact,
+                "build": lambda f, force, r, c, priority=0: self.generate_implicit_artifact(f, force, r, c),
             }),
             (artifact_mod.owns_step_entry, {
                 "validate": artifact_mod.validate_step_freshness,
@@ -440,7 +440,46 @@ class LocalAssetBackend:
 
     # POST /__cad/artifact build — subprocess cadgen.step_artifact (OCP stays out of
     # the server process).
-    def generate_step_artifact(self, file_ref, force, resolved_root, catalog):
+    def read_bootstrap(self, root_dir: str = "", file_ref: str = "", features_ref: str = "") -> dict:
+        """Single-pass bootstrap payload for task/single-file viewer startup."""
+        import json
+
+        resolved_root = self.resolve_root(root_dir)
+        catalog = self.read_catalog(root_dir=root_dir, file_ref=file_ref)
+        artifact = self.artifact_status(file_ref, resolved_root, catalog) if file_ref else None
+        assembly = None
+        if file_ref and artifact and artifact.get("state") == artifact_mod.ARTIFACT_STATE_READY:
+            entry = self.catalog_entry_for_file_ref(catalog, file_ref)
+            glb_rel = ((entry or {}).get("relations") or {}).get("glb") or {}
+            pkg_dir = str(glb_rel.get("assetFile") or glb_rel.get("file") or "").strip()
+            if pkg_dir:
+                desc_path = os.path.join(pkg_dir, "assembly.json")
+                if os.path.isfile(desc_path):
+                    try:
+                        with open(desc_path, "r", encoding="utf-8") as handle:
+                            assembly = json.load(handle)
+                    except (OSError, ValueError):
+                        assembly = None
+        features = None
+        feat = str(features_ref or "").strip()
+        if feat:
+            feat_path = feat if os.path.isabs(feat) else os.path.join(resolved_root["rootPath"], feat.lstrip("/"))
+            try:
+                candidate = self.asset_path_for_file_ref(feat_path, resolved_root=resolved_root, root_dir=root_dir)
+                if candidate and os.path.isfile(candidate):
+                    with open(candidate, "r", encoding="utf-8-sig") as handle:
+                        features = json.load(handle)
+            except (ForbiddenAssetError, OSError, ValueError):
+                features = None
+        return {
+            "dir": resolved_root["dir"],
+            "catalog": catalog,
+            "artifact": artifact,
+            "assembly": assembly,
+            "features": features,
+        }
+
+    def generate_step_artifact(self, file_ref, force, resolved_root, catalog, *, priority: int = 0):
         resolved = self.resolve_step_source(file_ref, resolved_root)
         step_path = resolved["stepPath"]
         ext = os.path.splitext(step_path)[1].lower()
@@ -460,6 +499,7 @@ class LocalAssetBackend:
         result = self._run_artifact_build(
             "cadgen.step_artifact", args, resolved_root["rootPath"],
             force=force, error_label="STEP render artifact build failed",
+            priority=priority,
         )
         if result.get("ok") and not result.get("contended"):
             maybe_inject_step_entity_ids(step_path)
@@ -495,7 +535,7 @@ class LocalAssetBackend:
     # hash, so there is nothing to touch afterwards — the descriptor mtime bump this
     # used to do existed only to quiet the old mtime staleness trigger after a
     # rebuild that the CLI had correctly skipped as current.
-    def _run_artifact_build(self, module, args, root_path, *, force, error_label):
+    def _run_artifact_build(self, module, args, root_path, *, force, error_label, priority: int = 0):
         full_args = ["--repo-root", root_path, *args]
         if force:
             full_args += ["--force"]
@@ -510,7 +550,7 @@ class LocalAssetBackend:
         full_args += ["--lock-timeout", str(_ARTIFACT_LOCK_TIMEOUT_SECONDS)]
         if os.environ.get("VIEWER_STEP_ARTIFACT_VERBOSE") == "1":
             full_args += ["--verbose"]
-        result = cadgen_bridge.run_cadgen(module, full_args, root_path)
+        result = cadgen_bridge.run_cadgen(module, full_args, root_path, priority=priority)
         if result.get("contended"):
             # A peer holds the lock. Nothing failed and nothing was built: the caller
             # reports the peer's run so the client attaches to its progress.
@@ -518,7 +558,7 @@ class LocalAssetBackend:
         error = "" if result.get("ok") else str(result.get("error") or error_label)
         return {"ok": bool(result.get("ok")), "error": error, "result": result}
 
-    def resolve_artifact(self, file_ref, force, resolved_root, catalog):
+    def resolve_artifact(self, file_ref, force, resolved_root, catalog, *, priority: int = 0):
         entry = self.catalog_entry_for_file_ref(catalog, file_ref)
         ref = str((entry or {}).get("url") or "")
         if not artifact_mod.owns_entry(entry):
@@ -548,7 +588,7 @@ class LocalAssetBackend:
             if snap.run_id:
                 result["runId"] = snap.run_id
             return result
-        built = fmt["build"](file_ref, force, resolved_root, catalog)
+        built = fmt["build"](file_ref, force, resolved_root, catalog, priority=priority)
         if built.get("contended"):
             # The peer took the lock between the snapshot above and the build (or force=
             # skipped that check). Same answer as the pre-check: attach to their run.

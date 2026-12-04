@@ -1,3 +1,4 @@
+import { selectorBundleFromGlbBuffer } from "../../common/stepGlbContainer.mjs";
 import { buildMeshDataFromGlbBuffer } from "./glbMeshData.js";
 import { meshDataTransferList } from "./meshTransfer.js";
 
@@ -13,6 +14,23 @@ async function loadArrayBuffer(url, signal) {
     throw fetchError(url, response);
   }
   return response.arrayBuffer();
+}
+
+function selectorBundleTransferList(bundle) {
+  const buffers = bundle?.buffers;
+  if (!buffers || typeof buffers !== "object") {
+    return [];
+  }
+  const seen = new Set();
+  const list = [];
+  for (const view of Object.values(buffers)) {
+    const buf = view?.buffer;
+    if (buf instanceof ArrayBuffer && !seen.has(buf)) {
+      seen.add(buf);
+      list.push(buf);
+    }
+  }
+  return list;
 }
 
 self.addEventListener("message", async (event) => {
@@ -37,12 +55,24 @@ self.addEventListener("message", async (event) => {
   try {
     const buffer = await loadArrayBuffer(message.url, controller.signal);
     const meshData = await buildMeshDataFromGlbBuffer(buffer);
+    let selectorBundle = null;
+    if (message.includeSelectorBundle) {
+      try {
+        selectorBundle = selectorBundleFromGlbBuffer(buffer, { copyBuffers: true });
+      } catch {
+        selectorBundle = null;
+      }
+    }
     if (controller.signal.aborted) {
       return;
     }
+    const transfers = [
+      ...meshDataTransferList(meshData),
+      ...selectorBundleTransferList(selectorBundle),
+    ];
     self.postMessage(
-      { id, ok: true, meshData },
-      meshDataTransferList(meshData)
+      { id, ok: true, meshData, selectorBundle },
+      transfers
     );
   } catch (error) {
     if (!controller.signal.aborted) {

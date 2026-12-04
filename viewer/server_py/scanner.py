@@ -14,10 +14,12 @@ in tests/python/global).
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import os
 import re
+import threading
 from xml.etree import ElementTree
 
 from .encoding import base36, encode_uri_component
@@ -32,7 +34,7 @@ IMPLICIT_CAD_EXTENSIONS = (".implicit.js", ".implicit.mjs")
 # this set only needs the non-hidden names.
 VIEWER_SKIPPED_DIRECTORIES = frozenset(
     [
-        "__cadgen__", "__pycache__", "build", "coverage", "dist", "node_modules", "viewer",
+        "__cadgen__", "__pycache__", "_cache", "build", "coverage", "dist", "node_modules", "viewer",
     ]
 )
 # --- per-folder __cadgen__ render-package paths ---
@@ -158,12 +160,35 @@ def _file_stats(file_path: str):
     return st if os.path.isfile(file_path) else None
 
 
+_SHA256_CACHE: OrderedDict[tuple[str, int, int], str] = OrderedDict()
+_SHA256_CACHE_LOCK = threading.Lock()
+_SHA256_CACHE_MAX = 4096
+
+
 def _sha256_file(file_path: str) -> str:
+    try:
+        st = os.stat(file_path)
+        key = (os.path.abspath(file_path), int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        key = None
+    if key is not None:
+        with _SHA256_CACHE_LOCK:
+            cached = _SHA256_CACHE.get(key)
+            if cached is not None:
+                _SHA256_CACHE.move_to_end(key)
+                return cached
     h = hashlib.sha256()
     with open(file_path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if key is not None:
+        with _SHA256_CACHE_LOCK:
+            _SHA256_CACHE[key] = digest
+            _SHA256_CACHE.move_to_end(key)
+            if len(_SHA256_CACHE) > _SHA256_CACHE_MAX:
+                _SHA256_CACHE.popitem(last=False)
+    return digest
 
 
 def _encode_url_path(repo_relative: str) -> str:

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
-import { requestArtifact, requestArtifactStatus } from "../../../workbench/cadManifestStore.js";
+import {
+  consumeBootstrapArtifactStatus,
+  requestArtifact,
+  requestArtifactStatus
+} from "../../../workbench/cadManifestStore.js";
 import {
   ARTIFACT_PROGRESS_FIRST_POLL_MS,
   ARTIFACT_PROGRESS_POLL_MS,
@@ -138,7 +142,8 @@ export function useArtifact(fileRef, { enabled = true, freshnessKey = "" } = {})
 
     async function resolve() {
       try {
-        const status = await requestArtifactStatus(activeRef, { signal: controller.signal });
+        const status = consumeBootstrapArtifactStatus(activeRef)
+          || await requestArtifactStatus(activeRef, { signal: controller.signal });
         if (!isCurrent()) {
           return;
         }

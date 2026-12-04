@@ -522,12 +522,506 @@ function loadMeshoptDecoder() {
   return meshoptDecoderPromise;
 }
 
-export async function buildMeshDataFromGlbBuffer(buffer) {
+const FAST_GLB_UNSUPPORTED_EXTENSIONS = new Set([
+  "EXT_meshopt_compression",
+  "KHR_mesh_quantization",
+  "KHR_draco_mesh_compression",
+  "KHR_materials_pbrSpecularGlossiness",
+]);
+
+function linearChannelToSrgbByte(linear) {
+  const c = Math.max(0, Math.min(1, Number(linear) || 0));
+  const srgb = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.max(0, Math.min(255, Math.round(srgb * 255)));
+}
+
+function fastColorFromRawMaterial(rawMaterial, declaredMaterials, stepTopology) {
+  if (!declaredMaterials) {
+    return null;
+  }
+  const sourceColorHint = rawMaterialSourceColorHint(rawMaterial);
+  if (sourceColorHint === false) {
+    return null;
+  }
+  const factor = rawBaseColorFactor(rawMaterial);
+  if (stepTopology && sourceColorHint !== true && colorFactorsEqual(factor, GENERATED_STEP_DEFAULT_BASE_COLOR)) {
+    return null;
+  }
+  const r = factor ? Number(factor[0] ?? 1) : 1;
+  const g = factor ? Number(factor[1] ?? 1) : 1;
+  const b = factor ? Number(factor[2] ?? 1) : 1;
+  const a = factor && factor.length >= 4 ? Number(factor[3]) : 1;
+  const hex =
+    "#" +
+    linearChannelToSrgbByte(r).toString(16).padStart(2, "0") +
+    linearChannelToSrgbByte(g).toString(16).padStart(2, "0") +
+    linearChannelToSrgbByte(b).toString(16).padStart(2, "0");
+  const opacity = Number.isFinite(a) ? Math.min(Math.max(a, 0), 1) : 1;
+  return { hex, opacity };
+}
+
+function glbJsonHeaderUsesMeshopt(buffer) {
+  try {
+    const view = new DataView(buffer);
+    if (view.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2) {
+      return false;
+    }
+    const jsonLen = view.getUint32(12, true);
+    if (view.getUint32(16, true) !== 0x4e4f534a || 20 + jsonLen > view.byteLength) {
+      return false;
+    }
+    const jsonText = new TextDecoder("utf-8").decode(new Uint8Array(buffer, 20, jsonLen));
+    return jsonText.includes("EXT_meshopt_compression");
+  } catch {
+    return false;
+  }
+}
+
+function fastTypedAccessorView(gltf, bin, accessorIndex, expectedType, expectedComponentTypes) {
+  if (!Number.isInteger(accessorIndex)) {
+    return null;
+  }
+  const accessor = gltf.accessors?.[accessorIndex];
+  if (!accessor || accessor.sparse || accessor.normalized) {
+    return null;
+  }
+  if (expectedType && accessor.type !== expectedType) {
+    return null;
+  }
+  if (expectedComponentTypes && !expectedComponentTypes.includes(accessor.componentType)) {
+    return null;
+  }
+  const bvIndex = accessor.bufferView;
+  if (!Number.isInteger(bvIndex)) {
+    return null;
+  }
+  const bv = gltf.bufferViews?.[bvIndex];
+  if (!bv || Number(bv.buffer || 0) !== 0) {
+    return null;
+  }
+  const count = Number(accessor.count || 0);
+  const elemComponents = accessor.type === "VEC3" ? 3 : accessor.type === "SCALAR" ? 1 : 0;
+  if (!elemComponents || count <= 0) {
+    return null;
+  }
+  const compBytes = accessor.componentType === 5126 || accessor.componentType === 5125 ? 4
+    : accessor.componentType === 5123 ? 2
+      : accessor.componentType === 5121 ? 1 : 0;
+  if (!compBytes) {
+    return null;
+  }
+  if (bv.byteStride && bv.byteStride !== elemComponents * compBytes) {
+    return null;
+  }
+  const byteOffset = bin.byteOffset + Number(bv.byteOffset || 0) + Number(accessor.byteOffset || 0);
+  const totalBytes = count * elemComponents * compBytes;
+  if (byteOffset < bin.byteOffset || byteOffset + totalBytes > bin.byteOffset + bin.byteLength) {
+    return null;
+  }
+  const totalElems = count * elemComponents;
+  if (accessor.componentType === 5126) {
+    if (byteOffset % 4 === 0) {
+      return new Float32Array(bin.buffer, byteOffset, totalElems);
+    }
+    return new Float32Array(bin.buffer.slice(byteOffset, byteOffset + totalBytes));
+  }
+  if (accessor.componentType === 5125) {
+    if (byteOffset % 4 === 0) {
+      return new Uint32Array(bin.buffer, byteOffset, totalElems);
+    }
+    return new Uint32Array(bin.buffer.slice(byteOffset, byteOffset + totalBytes));
+  }
+  if (accessor.componentType === 5123) {
+    if (byteOffset % 2 === 0) {
+      return new Uint16Array(bin.buffer, byteOffset, totalElems);
+    }
+    return new Uint16Array(bin.buffer.slice(byteOffset, byteOffset + totalBytes));
+  }
+  if (accessor.componentType === 5121) {
+    return new Uint8Array(bin.buffer, byteOffset, totalElems);
+  }
+  return null;
+}
+
+function isIdentityMatrix16(m) {
+  return (
+    m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 0 &&
+    m[4] === 0 && m[5] === 1 && m[6] === 0 && m[7] === 0 &&
+    m[8] === 0 && m[9] === 0 && m[10] === 1 && m[11] === 0 &&
+    m[12] === 0 && m[13] === 0 && m[14] === 0 && m[15] === 1
+  );
+}
+
+/**
+ * Zero-dependency fast binary GLB mesh extractor for standard uncompressed STEP GLBs.
+ * Returns null whenever any compression extension, non-trivial node transform, or
+ * unsupported attribute layout is encountered so buildMeshDataFromGlbBuffer falls back
+ * seamlessly to Three.js GLTFLoader.
+ */
+export function tryBuildFastStepGlbMeshData(buffer) {
+  const data = new DataView(buffer);
+  if (data.byteLength < 20 || data.getUint32(0, true) !== 0x46546c67 || data.getUint32(4, true) !== 2) {
+    return null;
+  }
+  const totalLength = Math.min(data.getUint32(8, true), data.byteLength);
+  let offset = 12;
+  let json = null;
+  let bin = null;
+  while (offset + 8 <= totalLength) {
+    const chunkLength = data.getUint32(offset, true);
+    const chunkType = data.getUint32(offset + 4, true);
+    offset += 8;
+    if (offset + chunkLength > totalLength) {
+      return null;
+    }
+    if (chunkType === 0x4e4f534a) {
+      json = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(buffer, offset, chunkLength)).trim());
+    } else if (chunkType === 0x004e4942) {
+      bin = { buffer, byteOffset: offset, byteLength: chunkLength };
+    }
+    offset += chunkLength;
+  }
+  if (!json || !bin) {
+    return null;
+  }
+  for (const list of [json.extensionsRequired, json.extensionsUsed]) {
+    if (Array.isArray(list) && list.some((ext) => FAST_GLB_UNSUPPORTED_EXTENSIONS.has(ext))) {
+      return null;
+    }
+  }
+  const scenes = Array.isArray(json.scenes) ? json.scenes : [];
+  const activeScene = scenes[Number.isInteger(json.scene) ? json.scene : 0];
+  if (!activeScene || !Array.isArray(activeScene.nodes)) {
+    return null;
+  }
+  const nodes = Array.isArray(json.nodes) ? json.nodes : [];
+  const meshes = Array.isArray(json.meshes) ? json.meshes : [];
+  const rawMaterials = Array.isArray(json.materials) ? json.materials : [];
+  const declaredMaterials = rawMaterials.length > 0;
+  const hasStepTopology = Boolean(json.extensions?.STEP_topology);
+
+  // Bail out to GLTFLoader for non-STEP Y-up correction or non-identity transforms.
+  let sceneHasCadIds = false;
+  for (const n of nodes) {
+    if (String(n?.extras?.cadOccurrenceId || "").trim()) {
+      sceneHasCadIds = true;
+      break;
+    }
+  }
+  if (!hasStepTopology && !sceneHasCadIds) {
+    return null;
+  }
+
+  const descriptors = [];
+  const colorSet = new Set();
+  const nextPrimitiveIndexByOccurrence = new Map();
+  let totalVertexCount = 0;
+  let totalIndexCount = 0;
+  let hasSurfaceEdgeAttributes = false;
+
+  const visitNode = (nodeIndex, inheritedOccId) => {
+    const node = nodes[nodeIndex];
+    if (!node) {
+      return true;
+    }
+    if (node.translation || node.rotation || node.scale || node.skin !== undefined || node.weights) {
+      return false;
+    }
+    if (Array.isArray(node.matrix) && !isIdentityMatrix16(node.matrix)) {
+      return false;
+    }
+    const ownOccId = String(node.extras?.cadOccurrenceId || "").trim();
+    const nodeName = String(node.name || "").trim();
+    const resolvedOccId = ownOccId || inheritedOccId || (/^o\d+(?:\.\d+)*$/.test(nodeName) ? nodeName : "");
+
+    if (Number.isInteger(node.mesh)) {
+      const mesh = meshes[node.mesh];
+      if (!mesh || !Array.isArray(mesh.primitives)) {
+        return false;
+      }
+      const occId = resolvedOccId || nodeName || `glb:${descriptors.length}`;
+      const primitiveIndexBase = nextPrimitiveIndexByOccurrence.get(occId) || 0;
+      for (let primIdx = 0; primIdx < mesh.primitives.length; primIdx += 1) {
+        const prim = mesh.primitives[primIdx];
+        if (!prim || (prim.mode !== undefined && prim.mode !== 4)) {
+          return false;
+        }
+        const attrs = prim.attributes || {};
+        if (attrs.COLOR_0 !== undefined) {
+          return false;
+        }
+        const pos = fastTypedAccessorView(json, bin, attrs.POSITION, "VEC3", [5126]);
+        if (!pos) {
+          return false;
+        }
+        const posCount = pos.length / 3;
+        const norm = attrs.NORMAL !== undefined ? fastTypedAccessorView(json, bin, attrs.NORMAL, "VEC3", [5126]) : null;
+        if (attrs.NORMAL !== undefined && !norm) {
+          return false;
+        }
+        const baryAttr = attrs._CAD_EDGE_BARYCENTRIC ?? attrs._cad_edge_barycentric;
+        const classAttr = attrs._CAD_EDGE_CLASS ?? attrs._cad_edge_class;
+        const bary = baryAttr !== undefined ? fastTypedAccessorView(json, bin, baryAttr, "VEC3", [5126]) : null;
+        const edgeClass = classAttr !== undefined ? fastTypedAccessorView(json, bin, classAttr, "VEC3", [5121]) : null;
+        if ((baryAttr !== undefined && !bary) || (classAttr !== undefined && !edgeClass)) {
+          return false;
+        }
+        const idx = prim.indices !== undefined
+          ? fastTypedAccessorView(json, bin, prim.indices, "SCALAR", [5121, 5123, 5125])
+          : null;
+        if (prim.indices !== undefined && !idx) {
+          return false;
+        }
+        const rawCount = idx ? idx.length : posCount;
+        const triangleVertexCount = rawCount - (rawCount % 3);
+        if (triangleVertexCount <= 0) {
+          continue;
+        }
+        // Validate triangle source bounds and detect sequential 0..N-1 layout.
+        let sequential = !idx;
+        let validVertexCount = 0;
+        if (idx) {
+          sequential = true;
+          for (let i = 0; i < triangleVertexCount; i += 3) {
+            const a = idx[i];
+            const b = idx[i + 1];
+            const c = idx[i + 2];
+            if (a < posCount && b < posCount && c < posCount) {
+              validVertexCount += 3;
+              if (sequential && (a !== i || b !== i + 1 || c !== i + 2)) {
+                sequential = false;
+              }
+            } else {
+              sequential = false;
+            }
+          }
+        } else {
+          validVertexCount = triangleVertexCount;
+        }
+        const triangleCount = (validVertexCount / 3) | 0;
+        if (validVertexCount <= 0 || triangleCount <= 0) {
+          continue;
+        }
+        const rawMaterial = Number.isInteger(prim.material) ? (rawMaterials[prim.material] || null) : (rawMaterials[0] || null);
+        const color = fastColorFromRawMaterial(rawMaterial, declaredMaterials, hasStepTopology);
+        const id = resolvedOccId || `glb:${descriptors.length}`;
+        const label = String(resolvedOccId || nodeName || mesh.name || `glb:${descriptors.length}`).trim();
+        descriptors.push({
+          pos,
+          posCount,
+          norm,
+          bary,
+          edgeClass,
+          idx,
+          triangleVertexCount,
+          sequential,
+          id,
+          occurrenceId: id,
+          primitiveIndex: primitiveIndexBase + primIdx,
+          name: label || id,
+          label: label || id,
+          color: color?.hex || "",
+          opacity: color ? color.opacity : 1,
+          hasSourceColors: Boolean(color),
+          vertexCount: validVertexCount,
+          triangleCount,
+        });
+        totalVertexCount += validVertexCount;
+        totalIndexCount += triangleCount * 3;
+        hasSurfaceEdgeAttributes ||= Boolean(bary && edgeClass);
+        if (color?.hex) {
+          colorSet.add(color.hex.toLowerCase());
+        }
+      }
+      nextPrimitiveIndexByOccurrence.set(occId, primitiveIndexBase + mesh.primitives.length);
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const childIdx of node.children) {
+        if (!visitNode(childIdx, resolvedOccId)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  for (const rootIdx of activeScene.nodes) {
+    if (!visitNode(rootIdx, "")) {
+      return null;
+    }
+  }
+
+  const vertices = new Float32Array(totalVertexCount * 3);
+  const indices = new Uint32Array(totalIndexCount);
+  const normals = new Float32Array(totalVertexCount * 3);
+  const surfaceEdgeBarycentric = hasSurfaceEdgeAttributes ? new Float32Array(totalVertexCount * 3) : null;
+  const surfaceEdgeClass = hasSurfaceEdgeAttributes ? new Uint8Array(totalVertexCount * 3) : null;
+  const parts = [];
+
+  let gMinX = Infinity, gMinY = Infinity, gMinZ = Infinity;
+  let gMaxX = -Infinity, gMaxY = -Infinity, gMaxZ = -Infinity;
+  let vertexOffset = 0;
+  let indexOffset = 0;
+
+  for (const desc of descriptors) {
+    let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+    let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
+    const triangleOffset = (indexOffset / 3) | 0;
+    const pos = desc.pos;
+    const norm = desc.norm;
+    const bary = desc.bary;
+    const edgeClass = desc.edgeClass;
+    let localVertexCount = 0;
+
+    if (desc.sequential && desc.vertexCount === desc.triangleVertexCount) {
+      const count = desc.vertexCount;
+      const base3 = vertexOffset * 3;
+      const len3 = count * 3;
+      for (let i = 0; i < len3; i += 3) {
+        const x = pos[i] * GLB_CAD_UNIT_SCALE;
+        const y = pos[i + 1] * GLB_CAD_UNIT_SCALE;
+        const z = pos[i + 2] * GLB_CAD_UNIT_SCALE;
+        const out = base3 + i;
+        vertices[out] = x;
+        vertices[out + 1] = y;
+        vertices[out + 2] = z;
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+          if (x < pMinX) pMinX = x; if (x > pMaxX) pMaxX = x;
+          if (y < pMinY) pMinY = y; if (y > pMaxY) pMaxY = y;
+          if (z < pMinZ) pMinZ = z; if (z > pMaxZ) pMaxZ = z;
+          if (x < gMinX) gMinX = x; if (x > gMaxX) gMaxX = x;
+          if (y < gMinY) gMinY = y; if (y > gMaxY) gMaxY = y;
+          if (z < gMinZ) gMinZ = z; if (z > gMaxZ) gMaxZ = z;
+        }
+      }
+      if (norm && norm.length >= len3) {
+        normals.set(norm.subarray(0, len3), base3);
+      }
+      if (surfaceEdgeBarycentric && bary && bary.length >= len3) {
+        surfaceEdgeBarycentric.set(bary.subarray(0, len3), base3);
+      }
+      if (surfaceEdgeClass && edgeClass && edgeClass.length >= len3) {
+        surfaceEdgeClass.set(edgeClass.subarray(0, len3), base3);
+      }
+      for (let k = 0; k < count; k += 1) {
+        indices[indexOffset + k] = vertexOffset + k;
+      }
+      localVertexCount = count;
+    } else {
+      const idx = desc.idx;
+      const posCount = desc.posCount;
+      const normCount = norm ? (norm.length / 3) | 0 : 0;
+      const baryCount = bary ? (bary.length / 3) | 0 : 0;
+      const classCount = edgeClass ? (edgeClass.length / 3) | 0 : 0;
+      for (let i = 0; i < desc.triangleVertexCount; i += 3) {
+        const s0 = idx ? idx[i] : i;
+        const s1 = idx ? idx[i + 1] : i + 1;
+        const s2 = idx ? idx[i + 2] : i + 2;
+        if (s0 >= posCount || s1 >= posCount || s2 >= posCount) {
+          continue;
+        }
+        const tri = [s0, s1, s2];
+        for (let t = 0; t < 3; t += 1) {
+          const src = tri[t];
+          const src3 = src * 3;
+          const outV = vertexOffset + localVertexCount;
+          const out3 = outV * 3;
+          const x = pos[src3] * GLB_CAD_UNIT_SCALE;
+          const y = pos[src3 + 1] * GLB_CAD_UNIT_SCALE;
+          const z = pos[src3 + 2] * GLB_CAD_UNIT_SCALE;
+          vertices[out3] = x;
+          vertices[out3 + 1] = y;
+          vertices[out3 + 2] = z;
+          if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+            if (x < pMinX) pMinX = x; if (x > pMaxX) pMaxX = x;
+            if (y < pMinY) pMinY = y; if (y > pMaxY) pMaxY = y;
+            if (z < pMinZ) pMinZ = z; if (z > pMaxZ) pMaxZ = z;
+            if (x < gMinX) gMinX = x; if (x > gMaxX) gMaxX = x;
+            if (y < gMinY) gMinY = y; if (y > gMaxY) gMaxY = y;
+            if (z < gMinZ) gMinZ = z; if (z > gMaxZ) gMaxZ = z;
+          }
+          if (norm && src < normCount) {
+            normals[out3] = norm[src3];
+            normals[out3 + 1] = norm[src3 + 1];
+            normals[out3 + 2] = norm[src3 + 2];
+          }
+          if (surfaceEdgeBarycentric && bary && src < baryCount) {
+            surfaceEdgeBarycentric[out3] = bary[src3];
+            surfaceEdgeBarycentric[out3 + 1] = bary[src3 + 1];
+            surfaceEdgeBarycentric[out3 + 2] = bary[src3 + 2];
+          }
+          if (surfaceEdgeClass && edgeClass && src < classCount) {
+            surfaceEdgeClass[out3] = edgeClass[src3];
+            surfaceEdgeClass[out3 + 1] = edgeClass[src3 + 1];
+            surfaceEdgeClass[out3 + 2] = edgeClass[src3 + 2];
+          }
+          indices[indexOffset + localVertexCount] = outV;
+          localVertexCount += 1;
+        }
+      }
+    }
+
+    const triangleCount = Math.floor(localVertexCount / 3);
+    const partBounds = Number.isFinite(pMinX) && Number.isFinite(pMaxX)
+      ? { min: [pMinX, pMinY, pMinZ], max: [pMaxX, pMaxY, pMaxZ] }
+      : { min: [0, 0, 0], max: [0, 0, 0] };
+    parts.push({
+      id: desc.id,
+      occurrenceId: desc.occurrenceId,
+      primitiveIndex: desc.primitiveIndex,
+      name: desc.name,
+      label: desc.label,
+      nodeType: "part",
+      color: desc.color,
+      opacity: desc.opacity,
+      hasSourceColors: desc.hasSourceColors,
+      bounds: partBounds,
+      vertexOffset,
+      vertexCount: localVertexCount,
+      triangleOffset,
+      triangleCount,
+      edgeIndexOffset: 0,
+      edgeIndexCount: 0,
+    });
+    vertexOffset += localVertexCount;
+    indexOffset += triangleCount * 3;
+  }
+
+  const globalBounds = Number.isFinite(gMinX) && Number.isFinite(gMaxX)
+    ? { min: [gMinX, gMinY, gMinZ], max: [gMaxX, gMaxY, gMaxZ] }
+    : { min: [0, 0, 0], max: [0, 0, 0] };
+
+  return {
+    vertices,
+    indices,
+    normals,
+    surfaceEdgeBarycentric: surfaceEdgeBarycentric || new Float32Array(0),
+    surfaceEdgeClass: surfaceEdgeClass || new Uint8Array(0),
+    colors: new Float32Array(0),
+    edge_indices: new Uint32Array(0),
+    bounds: globalBounds,
+    parts,
+    has_source_colors: colorSet.size > 0,
+    sourceColor: colorSet.size === 1 ? [...colorSet][0] : "",
+  };
+}
+
+export async function buildMeshDataFromGlbBufferViaThree(buffer) {
+  const needsMeshopt = glbJsonHeaderUsesMeshopt(buffer);
   const [THREE, { GLTFLoader }, decoder] = await Promise.all([
     import("three"),
     import("three/examples/jsm/loaders/GLTFLoader.js"),
-    loadMeshoptDecoder(),
+    needsMeshopt ? loadMeshoptDecoder() : Promise.resolve(null),
   ]);
   const gltf = await parseGlb(GLTFLoader, decoder, buffer);
   return buildMeshDataFromGltf(THREE, gltf);
+}
+
+export async function buildMeshDataFromGlbBuffer(buffer) {
+  const fast = tryBuildFastStepGlbMeshData(buffer);
+  if (fast) {
+    return fast;
+  }
+  return buildMeshDataFromGlbBufferViaThree(buffer);
 }

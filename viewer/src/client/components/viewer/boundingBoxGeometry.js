@@ -12,6 +12,8 @@
 // 一定不落在任何一个朝向相机的面上 —— 它就是被挡在后面的角，与它相连的 3 条边即隐藏边。
 // 每转一次视角这 3 条边会换一组，这是几何事实（所有 CAD 查看器都如此），本模块按帧重算。
 
+import { formatDim } from "../../workbench/formatDim.js";
+
 export const BOX_CORNER_COUNT = 8;
 export const BOX_EDGE_COUNT = 12;
 
@@ -93,12 +95,7 @@ const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
 /** 尺寸文本：最多两位小数并去掉尾随零（与 featureRecognition 的 fmtDim 一致）。 */
 export function formatLength(value) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
-    return "";
-  }
-  const text = (Math.abs(numeric) < 0.005 ? 0 : numeric).toFixed(2).replace(/\.?0+$/, "");
-  return text === "-0" ? "0" : text;
+  return formatDim(value);
 }
 
 /**

@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, ArrowRight, Circle, Eraser, Minus, PaintBucket, PenTool, Square } from "lucide-react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import CadRenderPane from "./workbench/CadRenderPane";
@@ -9,12 +9,9 @@ import {
   ThemeEditorPanel,
   buildDisplaySettingsTab
 } from "./workbench/ThemeSettingsPopover";
-import MeshFileSheet from "./workbench/MeshFileSheet";
 import { DXF_PREVIEW_REFERENCE_THICKNESS_MM } from "cadjs/lib/dxf/previewGlb";
 import { extractOrderedDxfBendLines } from "cadjs/lib/dxf/buildPreviewMesh";
 import {
-  buildDxfBendsTab,
-  buildDxfMaterialTab,
   DXF_DEFAULT_BEND_ANGLE_DEG,
   DXF_DEFAULT_BEND_RADIUS_MM,
   DXF_DEFAULT_BEND_STYLE,
@@ -34,12 +31,14 @@ import {
   normalizeDxfThicknessMm,
   normalizeDxfUnits
 } from "./workbench/DxfSettingsSection";
-import { buildDxfLayersTab } from "./workbench/DxfLayersSection";
-import ImplicitFileSheet from "./workbench/ImplicitFileSheet";
 import StepFileSheet from "./workbench/StepFileSheet";
 import StatusToast from "./workbench/StatusToast";
-import UrdfFileSheet from "./workbench/UrdfFileSheet";
 import ViewerAlertDialog from "./workbench/ViewerAlertDialog";
+
+const MeshFileSheet = lazy(() => import("./workbench/MeshFileSheet"));
+const DxfFileSheet = lazy(() => import("./workbench/DxfFileSheet"));
+const ImplicitFileSheet = lazy(() => import("./workbench/ImplicitFileSheet"));
+const UrdfFileSheet = lazy(() => import("./workbench/UrdfFileSheet"));
 import ViewerLoadingOverlay from "./workbench/ViewerLoadingOverlay";
 import {
   ARTIFACT_PROGRESS_POLL_MS,
@@ -265,7 +264,13 @@ import {
   URDF_JOINT_ANIMATION_FOLLOW_MS
 } from "cadjs/lib/urdf/jointAnimation";
 import { checkMoveIt2ServerLive, moveit2ServerEnabled, requestMoveIt2Server } from "cadjs/lib/urdf/moveit2ServerClient";
-import { readActiveCadDir, readActiveTask, requestArtifactStatus } from "../workbench/cadManifestStore.js";
+import {
+  consumeBootstrapFeaturesPayload,
+  peekBootstrapServerInfo,
+  readActiveCadDir,
+  readActiveTask,
+  requestArtifactStatus
+} from "../workbench/cadManifestStore.js";
 import {
   FILE_STATUS_LEVELS,
   buildFileStatusItems,
@@ -1508,6 +1513,11 @@ export default function CadWorkspace({
 
   useEffect(() => {
     if (typeof window === "undefined") {
+      return undefined;
+    }
+    const bootServerInfo = peekBootstrapServerInfo();
+    if (bootServerInfo && typeof bootServerInfo === "object") {
+      setViewerServerInfo(bootServerInfo);
       return undefined;
     }
     const controller = new AbortController();
@@ -4603,6 +4613,14 @@ export default function CadWorkspace({
       return;
     }
     let cancelled = false;
+    const bootFeatures = consumeBootstrapFeaturesPayload(featuresFileParam);
+    if (bootFeatures) {
+      setFeatureRecognitionPayload(bootFeatures);
+      setFeatureRecognitionError("");
+      return () => {
+        cancelled = true;
+      };
+    }
     // Task mode: ?features= is a task-relative name; drive the asset read by ?task=.
     const activeTask = readActiveTask();
     const url = activeTask && featuresFileParam && !/^([A-Za-z]:[\\/]|\/)/.test(featuresFileParam)
@@ -8395,186 +8413,183 @@ export default function CadWorkspace({
             ) : null}
 
             {selectedFileSheetKind === "urdf" || selectedFileSheetKind === "srdf" || selectedFileSheetKind === "sdf" ? (
-              <UrdfFileSheet
-                key={`${selectedFileSheetKind}:${selectedKey}`}
-                open={fileSheetOpen}
-                title={selectedFileSheetKind === "srdf" ? "SRDF" : selectedFileSheetKind === "sdf" ? "SDF" : "URDF"}
-                sourceFormat={selectedFileSheetKind}
-                showJoints={selectedFileSheetKind === "urdf" || selectedFileSheetKind === "srdf" || selectedFileSheetKind === "sdf"}
-                showMotion={selectedFileSheetKind === "srdf"}
-                isDesktop={isDesktop}
-                width={activeSheetWidth || tabToolsWidth}
-                selectedEntry={selectedEntry}
-                onOpenChange={setTabToolsOpen}
-                onStartResize={handleStartFileSheetResize}
-                joints={movableUrdfJoints}
-                groupStates={selectedUrdfGroupStates}
-                activeGroupStateId={activeSelectedUrdfGroupStateId}
-                jointValues={selectedUrdfJointValues}
-                onJointValueChange={handleUrdfJointValueChange}
-                onGroupStateSelect={handleSelectUrdfGroupState}
-                onCopyJointAngles={handleCopyUrdfJointAngles}
-                onResetPose={handleResetUrdfPose}
-                motion={selectedFileSheetKind === "srdf" && selectedUrdfMotionControls ? {
-                  srdf: selectedUrdfMotionControls.srdf,
-                  endEffectors: selectedUrdfMotionEndEffectors,
-                  planningGroups: selectedUrdfMotionPlanningGroups,
-                  targetFrames: selectedUrdfMotionTargetFrames,
-                  activeEndEffectorName: selectedUrdfMotionEndEffectorName,
-                  activePlanningGroupName: selectedUrdfMoveIt2Settings.planningGroup,
-                  activeTargetFrameName: selectedUrdfMoveIt2Settings.targetFrame,
-                  targetPosition: selectedUrdfMotionTargetPosition,
-                  currentPosition: selectedUrdfMotionCurrentPosition,
-                  solving: selectedUrdfMotionSolving,
-                  serverLive: moveit2ServerLive,
-                  actionsEnabled: selectedUrdfMoveIt2ActionsEnabled,
-                  moveit2: selectedUrdfMoveIt2Settings,
-                  selectPoseActive: urdfPosePickerActive,
-                  onEndEffectorChange: handleUrdfMotionEndEffectorChange,
-                  onMoveIt2SettingChange: handleUrdfMoveIt2SettingChange,
-                  onTargetPositionChange: handleUrdfMotionTargetPositionChange,
-                  onUseCurrentPosition: handleUseCurrentUrdfMotionPosition,
-                  onSolve: handleSolveUrdfPose,
-                  onPlan: handlePlanUrdfPose,
-                  onSelectPose: handleToggleUrdfPosePicker,
-                  onCancelSelectPose: handleCancelUrdfPosePicker
-                } : null}
-                sdf={selectedFileSheetKind === "sdf" ? {
-                  info: selectedUrdfData?.sdf || null
-                } : null}
-                fileDownloadAvailable={fileLinkCopyAvailable}
-                viewerServerInfo={viewerServerInfo}
-                localFileOpenAvailable={fileRevealAvailable}
-                fileAccessBusyKey={fileAccessBusyKey}
-                onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedArtifactGenerating}
-                statusItems={selectedFileStatusItems}
-                themeTabs={themeTabs}
-                openSectionIds={effectiveFileSheetOpenSectionIds}
-                onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
-              />
+              <Suspense fallback={null}>
+                <UrdfFileSheet
+                  key={`${selectedFileSheetKind}:${selectedKey}`}
+                  open={fileSheetOpen}
+                  title={selectedFileSheetKind === "srdf" ? "SRDF" : selectedFileSheetKind === "sdf" ? "SDF" : "URDF"}
+                  sourceFormat={selectedFileSheetKind}
+                  showJoints={selectedFileSheetKind === "urdf" || selectedFileSheetKind === "srdf" || selectedFileSheetKind === "sdf"}
+                  showMotion={selectedFileSheetKind === "srdf"}
+                  isDesktop={isDesktop}
+                  width={activeSheetWidth || tabToolsWidth}
+                  selectedEntry={selectedEntry}
+                  onOpenChange={setTabToolsOpen}
+                  onStartResize={handleStartFileSheetResize}
+                  joints={movableUrdfJoints}
+                  groupStates={selectedUrdfGroupStates}
+                  activeGroupStateId={activeSelectedUrdfGroupStateId}
+                  jointValues={selectedUrdfJointValues}
+                  onJointValueChange={handleUrdfJointValueChange}
+                  onGroupStateSelect={handleSelectUrdfGroupState}
+                  onCopyJointAngles={handleCopyUrdfJointAngles}
+                  onResetPose={handleResetUrdfPose}
+                  motion={selectedFileSheetKind === "srdf" && selectedUrdfMotionControls ? {
+                    srdf: selectedUrdfMotionControls.srdf,
+                    endEffectors: selectedUrdfMotionEndEffectors,
+                    planningGroups: selectedUrdfMotionPlanningGroups,
+                    targetFrames: selectedUrdfMotionTargetFrames,
+                    activeEndEffectorName: selectedUrdfMotionEndEffectorName,
+                    activePlanningGroupName: selectedUrdfMoveIt2Settings.planningGroup,
+                    activeTargetFrameName: selectedUrdfMoveIt2Settings.targetFrame,
+                    targetPosition: selectedUrdfMotionTargetPosition,
+                    currentPosition: selectedUrdfMotionCurrentPosition,
+                    solving: selectedUrdfMotionSolving,
+                    serverLive: moveit2ServerLive,
+                    actionsEnabled: selectedUrdfMoveIt2ActionsEnabled,
+                    moveit2: selectedUrdfMoveIt2Settings,
+                    selectPoseActive: urdfPosePickerActive,
+                    onEndEffectorChange: handleUrdfMotionEndEffectorChange,
+                    onMoveIt2SettingChange: handleUrdfMoveIt2SettingChange,
+                    onTargetPositionChange: handleUrdfMotionTargetPositionChange,
+                    onUseCurrentPosition: handleUseCurrentUrdfMotionPosition,
+                    onSolve: handleSolveUrdfPose,
+                    onPlan: handlePlanUrdfPose,
+                    onSelectPose: handleToggleUrdfPosePicker,
+                    onCancelSelectPose: handleCancelUrdfPosePicker
+                  } : null}
+                  sdf={selectedFileSheetKind === "sdf" ? {
+                    info: selectedUrdfData?.sdf || null
+                  } : null}
+                  fileDownloadAvailable={fileLinkCopyAvailable}
+                  viewerServerInfo={viewerServerInfo}
+                  localFileOpenAvailable={fileRevealAvailable}
+                  fileAccessBusyKey={fileAccessBusyKey}
+                  onOpenFileAsset={handleRevealFileAsset}
+                  suppressDynamicMetadataStatus={selectedArtifactGenerating}
+                  statusItems={selectedFileStatusItems}
+                  themeTabs={themeTabs}
+                  openSectionIds={effectiveFileSheetOpenSectionIds}
+                  onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
+                />
+              </Suspense>
             ) : null}
 
             {selectedFileSheetKind === "dxf" ? (
-              <MeshFileSheet
-                key={`dxf:${selectedKey}`}
-                open={fileSheetOpen}
-                kind="dxf"
-                title="DXF"
-                isDesktop={isDesktop}
-                width={activeSheetWidth || tabToolsWidth}
-                selectedEntry={selectedEntry}
-                onOpenChange={setTabToolsOpen}
-                onStartResize={handleStartFileSheetResize}
-                fileDownloadAvailable={fileLinkCopyAvailable}
-                viewerServerInfo={viewerServerInfo}
-                localFileOpenAvailable={fileRevealAvailable}
-                fileAccessBusyKey={fileAccessBusyKey}
-                onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedArtifactGenerating}
-                statusItems={selectedFileStatusItems}
-                themeTabs={[
-                  buildDxfMaterialTab({
-                    thicknessMm: drawingThicknessMm,
-                    onThicknessChange: setDrawingThicknessMm,
-                    units: drawingUnits,
-                    onUnitsChange: setDrawingUnits,
-                    material: drawingMaterial,
-                    onMaterialChange: setDrawingMaterial,
-                    onReset: handleDrawingMaterialReset
-                  }),
-                  ...(drawingBends.length > 0 ? [buildDxfBendsTab({
-                    bends: drawingBends,
-                    onBendChange: handleDrawingBendChange,
-                    bendStyle: drawingBendStyle,
-                    onBendStyleChange: setDrawingBendStyle,
-                    bendRadiusMm: drawingBendRadiusMm,
-                    onBendRadiusChange: setDrawingBendRadiusMm,
-                    kFactor: drawingKFactor,
-                    onKFactorChange: setDrawingKFactor,
-                    units: drawingUnits,
-                    onRotateOrientation: handleDrawingRotateOrientation,
-                    onBendsReset: handleDrawingBendsReset,
-                    onOrientationReset: handleDrawingOrientationReset
-                  })] : []),
-                  ...(drawingLayers.length > 1 ? [buildDxfLayersTab({
-                    layers: drawingLayers,
-                    hiddenLayers: drawingHiddenLayers,
-                    onLayerVisibilityChange: handleDrawingLayerVisibilityChange
-                  })] : []),
-                  ...themeTabs
-                ]}
-                openSectionIds={effectiveFileSheetOpenSectionIds}
-                onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
-              />
+              <Suspense fallback={null}>
+                <DxfFileSheet
+                  key={`dxf:${selectedKey}`}
+                  open={fileSheetOpen}
+                  isDesktop={isDesktop}
+                  width={activeSheetWidth || tabToolsWidth}
+                  selectedEntry={selectedEntry}
+                  onOpenChange={setTabToolsOpen}
+                  onStartResize={handleStartFileSheetResize}
+                  fileDownloadAvailable={fileLinkCopyAvailable}
+                  viewerServerInfo={viewerServerInfo}
+                  localFileOpenAvailable={fileRevealAvailable}
+                  fileAccessBusyKey={fileAccessBusyKey}
+                  onOpenFileAsset={handleRevealFileAsset}
+                  suppressDynamicMetadataStatus={selectedArtifactGenerating}
+                  statusItems={selectedFileStatusItems}
+                  themeTabs={themeTabs}
+                  openSectionIds={effectiveFileSheetOpenSectionIds}
+                  onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
+                  drawingThicknessMm={drawingThicknessMm}
+                  onThicknessChange={setDrawingThicknessMm}
+                  drawingUnits={drawingUnits}
+                  onUnitsChange={setDrawingUnits}
+                  drawingMaterial={drawingMaterial}
+                  onMaterialChange={setDrawingMaterial}
+                  onDrawingMaterialReset={handleDrawingMaterialReset}
+                  drawingBends={drawingBends}
+                  onDrawingBendChange={handleDrawingBendChange}
+                  drawingBendStyle={drawingBendStyle}
+                  onDrawingBendStyleChange={setDrawingBendStyle}
+                  drawingBendRadiusMm={drawingBendRadiusMm}
+                  onDrawingBendRadiusChange={setDrawingBendRadiusMm}
+                  drawingKFactor={drawingKFactor}
+                  onDrawingKFactorChange={setDrawingKFactor}
+                  onDrawingRotateOrientation={handleDrawingRotateOrientation}
+                  onDrawingBendsReset={handleDrawingBendsReset}
+                  onDrawingOrientationReset={handleDrawingOrientationReset}
+                  drawingLayers={drawingLayers}
+                  drawingHiddenLayers={drawingHiddenLayers}
+                  onDrawingLayerVisibilityChange={handleDrawingLayerVisibilityChange}
+                />
+              </Suspense>
             ) : null}
 
             {selectedFileSheetKind === "mesh" ? (
-              <MeshFileSheet
-                key={`mesh:${selectedKey}`}
-                open={fileSheetOpen}
-                title={statusOnlyFileSheetTitle(selectedEntrySourceFormat)}
-                isDesktop={isDesktop}
-                width={activeSheetWidth || tabToolsWidth}
-                selectedEntry={selectedEntry}
-                onOpenChange={setTabToolsOpen}
-                onStartResize={handleStartFileSheetResize}
-                fileDownloadAvailable={fileLinkCopyAvailable}
-                viewerServerInfo={viewerServerInfo}
-                localFileOpenAvailable={fileRevealAvailable}
-                fileAccessBusyKey={fileAccessBusyKey}
-                onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedArtifactGenerating}
-                statusItems={selectedFileStatusItems}
-                themeTabs={themeTabs}
-                openSectionIds={effectiveFileSheetOpenSectionIds}
-                onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
-              />
+              <Suspense fallback={null}>
+                <MeshFileSheet
+                  key={`mesh:${selectedKey}`}
+                  open={fileSheetOpen}
+                  title={statusOnlyFileSheetTitle(selectedEntrySourceFormat)}
+                  isDesktop={isDesktop}
+                  width={activeSheetWidth || tabToolsWidth}
+                  selectedEntry={selectedEntry}
+                  onOpenChange={setTabToolsOpen}
+                  onStartResize={handleStartFileSheetResize}
+                  fileDownloadAvailable={fileLinkCopyAvailable}
+                  viewerServerInfo={viewerServerInfo}
+                  localFileOpenAvailable={fileRevealAvailable}
+                  fileAccessBusyKey={fileAccessBusyKey}
+                  onOpenFileAsset={handleRevealFileAsset}
+                  suppressDynamicMetadataStatus={selectedArtifactGenerating}
+                  statusItems={selectedFileStatusItems}
+                  themeTabs={themeTabs}
+                  openSectionIds={effectiveFileSheetOpenSectionIds}
+                  onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
+                />
+              </Suspense>
             ) : null}
 
             {selectedFileSheetKind === "implicit" ? (
-              <ImplicitFileSheet
-                key={`implicit:${selectedKey}`}
-                open={fileSheetOpen}
-                title="Implicit CAD"
-                isDesktop={isDesktop}
-                width={activeSheetWidth || tabToolsWidth}
-                selectedEntry={selectedEntry}
-                onOpenChange={setTabToolsOpen}
-                onStartResize={handleStartFileSheetResize}
-                parameterRuntime={{
-                  status: implicitStatus === ASSET_STATUS.LOADING ? "loading" : selectedImplicitRuntimeError ? "error" : selectedImplicitDefinition ? "ready" : "idle",
-                  error: selectedImplicitRuntimeError,
-                  definition: selectedImplicitDefinition,
-                  parameterValues: implicitParameterValues,
-                  animationState: selectedImplicitAnimationViewState,
-                  onParameterChange: handleImplicitParameterChange,
-                  onResetParameters: handleResetParameters,
-                  onAnimationSelect: handleImplicitAnimationSelect,
-                  onAnimationPlayToggle: handleImplicitAnimationPlayToggle,
-                  onAnimationReset: handleImplicitAnimationReset,
-                  onAnimationScrub: handleImplicitAnimationScrub,
-                  onAnimationSpeedChange: handleImplicitAnimationSpeedChange,
-                  onAnimationLoopToggle: handleImplicitAnimationLoopToggle,
-                  onCopyParams: handleCopyParameters,
-                  onPasteParams: handlePasteParameters
-                }}
-                graphicsRuntime={{
-                  model: selectedImplicitRuntimeModel,
-                  settings: implicitGraphicsSettings,
-                  onSettingsChange: updateImplicitGraphicsSettings
-                }}
-                fileDownloadAvailable={fileLinkCopyAvailable}
-                viewerServerInfo={viewerServerInfo}
-                localFileOpenAvailable={fileRevealAvailable}
-                fileAccessBusyKey={fileAccessBusyKey}
-                onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedArtifactGenerating}
-                statusItems={selectedFileStatusItems}
-                themeTabs={themeTabs}
-                openSectionIds={effectiveFileSheetOpenSectionIds}
-                onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
-              />
+              <Suspense fallback={null}>
+                <ImplicitFileSheet
+                  key={`implicit:${selectedKey}`}
+                  open={fileSheetOpen}
+                  title="Implicit CAD"
+                  isDesktop={isDesktop}
+                  width={activeSheetWidth || tabToolsWidth}
+                  selectedEntry={selectedEntry}
+                  onOpenChange={setTabToolsOpen}
+                  onStartResize={handleStartFileSheetResize}
+                  parameterRuntime={{
+                    status: implicitStatus === ASSET_STATUS.LOADING ? "loading" : selectedImplicitRuntimeError ? "error" : selectedImplicitDefinition ? "ready" : "idle",
+                    error: selectedImplicitRuntimeError,
+                    definition: selectedImplicitDefinition,
+                    parameterValues: implicitParameterValues,
+                    animationState: selectedImplicitAnimationViewState,
+                    onParameterChange: handleImplicitParameterChange,
+                    onResetParameters: handleResetParameters,
+                    onAnimationSelect: handleImplicitAnimationSelect,
+                    onAnimationPlayToggle: handleImplicitAnimationPlayToggle,
+                    onAnimationReset: handleImplicitAnimationReset,
+                    onAnimationScrub: handleImplicitAnimationScrub,
+                    onAnimationSpeedChange: handleImplicitAnimationSpeedChange,
+                    onAnimationLoopToggle: handleImplicitAnimationLoopToggle,
+                    onCopyParams: handleCopyParameters,
+                    onPasteParams: handlePasteParameters
+                  }}
+                  graphicsRuntime={{
+                    model: selectedImplicitRuntimeModel,
+                    settings: implicitGraphicsSettings,
+                    onSettingsChange: updateImplicitGraphicsSettings
+                  }}
+                  fileDownloadAvailable={fileLinkCopyAvailable}
+                  viewerServerInfo={viewerServerInfo}
+                  localFileOpenAvailable={fileRevealAvailable}
+                  fileAccessBusyKey={fileAccessBusyKey}
+                  onOpenFileAsset={handleRevealFileAsset}
+                  suppressDynamicMetadataStatus={selectedArtifactGenerating}
+                  statusItems={selectedFileStatusItems}
+                  themeTabs={themeTabs}
+                  openSectionIds={effectiveFileSheetOpenSectionIds}
+                  onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
+                />
+              </Suspense>
             ) : null}
 
             <div className="pointer-events-none absolute inset-0 min-w-0 overflow-hidden">

@@ -4,6 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -245,6 +246,30 @@ function serverLifetimePlugin() {
   };
 }
 
+function gzipDistAssetsPlugin() {
+  return {
+    name: "gzip-dist-assets",
+    apply: "build",
+    closeBundle() {
+      const assetsDir = path.join(viewerAppRoot, "dist", "assets");
+      if (!fs.existsSync(assetsDir)) {
+        return;
+      }
+      for (const name of fs.readdirSync(assetsDir)) {
+        if (!/\.(js|mjs|css|svg)$/i.test(name)) {
+          continue;
+        }
+        const filePath = path.join(assetsDir, name);
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile() || stat.size < 1024) {
+          continue;
+        }
+        fs.writeFileSync(`${filePath}.gz`, gzipSync(fs.readFileSync(filePath), { level: 9 }));
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   root: viewerAppRoot,
   envPrefix: "VIEWER_",
@@ -252,6 +277,7 @@ export default defineConfig(({ command }) => ({
     react(),
     cadViewerBackendProxyPlugin(),
     serverLifetimePlugin(),
+    gzipDistAssetsPlugin(),
   ],
   resolve: {
     alias: {

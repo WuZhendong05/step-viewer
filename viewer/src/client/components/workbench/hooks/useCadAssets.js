@@ -16,10 +16,13 @@ import {
   peekRenderTopologyIndex,
   peekRenderUrdf
 } from "cadjs/lib/renderAssetClient";
-import {
-  loadImplicitCadModule,
-  peekImplicitCadModule
-} from "cadjs/implicit/loader";
+let implicitLoaderModule = null;
+async function getImplicitLoaderModule() {
+  if (!implicitLoaderModule) {
+    implicitLoaderModule = await import("cadjs/implicit/loader");
+  }
+  return implicitLoaderModule;
+}
 import {
   assemblyRootFromTopology,
   buildComposedPackageMeshData
@@ -347,7 +350,7 @@ export function useCadAssets({
     if (String(entry?.kind || "").trim().toLowerCase() !== RENDER_FORMAT.IMPLICIT) {
       return null;
     }
-    const model = peekImplicitCadModule(entryAssetUrl(entry, "implicit"));
+    const model = implicitLoaderModule?.peekImplicitCadModule?.(entryAssetUrl(entry, "implicit"));
     if (!model) {
       return null;
     }
@@ -481,10 +484,11 @@ export function useCadAssets({
           const componentMeshDataByCid = {};
           await mapWithConcurrency(componentEntries, packageComponentLoadConcurrency(), async ([cid, component]) => {
             componentMeshDataByCid[cid] = await loadRenderGlb(resolvePackageAssetUrl(meshUrl, component.glb), {
-              // Parse component GLBs in the worker so the main thread stays free to
-              // paint the loading UI while 100+ components fetch+parse in parallel.
+              // Parse component GLBs AND extract STEP_topology selector bundle in a
+              // single worker fetch so loadReferencesForEntry never re-downloads the GLB.
               signal: controller.signal,
-              preferWorker: true
+              preferWorker: true,
+              preloadSelectorBundle: true
             });
           });
           if (requestId !== requestIdRef.current) {
@@ -763,6 +767,7 @@ export function useCadAssets({
     setImplicitLoadStage("loading implicit CAD");
 
     try {
+      const { loadImplicitCadModule } = await getImplicitLoaderModule();
       const model = await loadImplicitCadModule(entryAssetUrl(entry, "implicit"), { signal: controller.signal });
       if (requestId !== implicitRequestIdRef.current) {
         return;

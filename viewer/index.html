@@ -27,6 +27,18 @@
         root.classList.toggle("dark", mode === "dark");
         root.style.colorScheme = mode;
       })();
+      (function () {
+        try {
+          var params = new URLSearchParams(window.location.search || "");
+          var task = (params.get("task") || "").trim();
+          if (task && typeof window.fetch === "function") {
+            window.__cadBootstrapPromise = window
+              .fetch("/__cad/bootstrap" + window.location.search, { cache: "no-store" })
+              .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
+              .catch(function () { return null; });
+          }
+        } catch (_err) {}
+      })();
     </script>
   </head>
   <body>

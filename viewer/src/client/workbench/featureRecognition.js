@@ -13,6 +13,7 @@
 
 // 注意：扩展名不能省 —— 本模块会被 node:test 直接 import（Vite 能省，Node ESM 不能）。
 import { describeFeature, splitValueUnit } from "./featureFields.js";
+import { formatDim } from "./formatDim.js";
 
 // ---------- shared helpers ----------
 function uniqueNumbers(values) {
@@ -44,13 +45,7 @@ export function flattenEntityIds(item) {
 // fmtNum keeps trailing zeros (overview values like 68.00 mm);
 // fmtDim trims them (feature dimensions like 深4.5 / 长24 / R1).
 const fmtNum = (v, digits = 2) => (Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : String(v ?? ""));
-const fmtDim = (v) => {
-  const numeric = Number(v);
-  if (!Number.isFinite(numeric)) {
-    return String(v ?? "");
-  }
-  return String(numeric.toFixed(2).replace(/\.?0+$/, ""));
-};
+const fmtDim = (v) => formatDim(v, { fallbackToRaw: true });
 
 // 方向向量渲染成 "[0.00, 0.00, -1.00]"（与原始特征 JSON 的书写习惯一致）。
 // 非 3 维 / 含非有限值 / 含 null 这类"能被 Number() 悄悄变成 0"的脏值 → 返回 ""，

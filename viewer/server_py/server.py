@@ -23,12 +23,14 @@ viewer where loopback binding is the trust boundary. Do NOT bind a non-loopback
 from __future__ import annotations
 
 import argparse
+import gzip
 import os
 import posixpath
 import re
 import signal
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 
@@ -38,12 +40,16 @@ if __package__ in (None, ""):
     from server_py import cadgen_bridge
     from server_py import server_info as server_info_mod
     from server_py import encoding as enc
+    from server_py import timing as timing_mod
+    from server_py import worker_client
     from server_py.content_types import content_type_for_static_asset
 else:
     from . import backend as backend_mod
     from . import cadgen_bridge
     from . import server_info as server_info_mod
     from . import encoding as enc
+    from . import timing as timing_mod
+    from . import worker_client
     from .content_types import content_type_for_static_asset
 
 LOCAL_SERVER_FEATURES = ["path-directory"]
@@ -92,6 +98,10 @@ _TASK_ID_RE = re.compile(r"^\d{8}_\d{6}_[0-9a-f]{6}$")
 # Upper bound for POST bodies (JSON link/upload payloads). Matches the upload
 # API's default; override with VIEWER_LINK_MAX_BODY_BYTES if needed.
 _MAX_LINK_BODY_BYTES = int(os.environ.get("VIEWER_LINK_MAX_BODY_BYTES", 100 * 1024 * 1024))
+_STREAM_CHUNK_BYTES = 64 * 1024
+_IMMUTABLE_COMPONENT_GLB_RE = re.compile(r"[\\/]components[\\/][0-9a-f]{16}\.glb$", re.IGNORECASE)
+_IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+_COMPRESSIBLE_STATIC_EXTS = frozenset((".js", ".mjs", ".css", ".html", ".json", ".svg"))
 
 
 def _resolve_task_dir(task_id: str) -> str:
@@ -138,11 +148,36 @@ class Handler(BaseHTTPRequestHandler):
         traceback.print_exc()
         return str(exc) if _Ctx.debug else "internal server error"
 
+    def _accepts_gzip(self) -> bool:
+        header = self.headers.get("accept-encoding") or ""
+        return "gzip" in header.lower()
+
+    def _if_none_match_matches(self, etag: str) -> bool:
+        inm = (self.headers.get("if-none-match") or "").strip()
+        if not inm:
+            return False
+        if inm == "*":
+            return True
+        target = etag.strip()
+        for raw_tag in inm.split(","):
+            tag = raw_tag.strip()
+            if tag.startswith("W/"):
+                tag = tag[2:].strip()
+            if tag == target:
+                return True
+        return False
+
     def _send_json(self, status: int, payload, cache_control: str = "no-store"):
         body = enc.compact_json(payload).encode("utf-8")
+        use_gzip = len(body) > 2048 and self._accepts_gzip()
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=3)
         self.send_response(status)
         self.send_header("content-type", "application/json; charset=utf-8")
         self.send_header("cache-control", cache_control or "no-store")
+        if use_gzip:
+            self.send_header("content-encoding", "gzip")
+            self.send_header("vary", "Accept-Encoding")
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         if self.command != "HEAD":
@@ -185,6 +220,18 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/__cad/resolve":
                 task = q.get("task", "")
                 self._send_json(200, {"task": task, "dir": _resolve_task_dir(task)})
+            elif path == "/__cad/bootstrap":
+                root_dir = self._root_dir(q)
+                data = _Ctx.backend.read_bootstrap(
+                    root_dir=root_dir,
+                    file_ref=q.get("file", ""),
+                    features_ref=q.get("features", ""),
+                )
+                self._send_json(200, {
+                    "server": _server_info(root_dir),
+                    "task": q.get("task", ""),
+                    **data,
+                })
             elif path == "/__cad/catalog":
                 catalog = _Ctx.backend.read_catalog(root_dir=self._root_dir(q), file_ref=q.get("file", ""))
                 self._send_json(200, catalog)
@@ -236,21 +283,70 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     # --- route bodies ---
-    def _serve_static_file(self, file_path: str, content_type: str | None) -> bool:
-        """Stream a file with no-store + content-length, NO etag/last-modified/range.
+    def _serve_static_file(
+        self,
+        file_path: str,
+        content_type: str | None,
+        *,
+        cache_control: str = "no-store",
+        enable_etag: bool = False,
+        allow_gzip: bool = False,
+        disposition: str | None = None,
+    ) -> bool:
+        """Stream a file in 64KB chunks, optionally serving .gz precompressed bytes and ETag/304.
         Returns False (no response written) if the path is missing/not a regular file."""
+        try:
+            orig_st = os.stat(file_path)
+        except OSError:
+            return False
         if not os.path.isfile(file_path):
             return False
-        with open(file_path, "rb") as handle:
-            data = handle.read()
+
+        etag = f'"{orig_st.st_size:x}-{orig_st.st_mtime_ns:x}"'
+        if enable_etag and self._if_none_match_matches(etag):
+            self.send_response(304)
+            self.send_header("etag", etag)
+            self.send_header("cache-control", cache_control)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return True
+
+        send_path = file_path
+        send_size = int(orig_st.st_size)
+        is_gzip = False
+        if allow_gzip and self._accepts_gzip():
+            gz_path = f"{file_path}.gz"
+            try:
+                gz_st = os.stat(gz_path)
+                if os.path.isfile(gz_path) and gz_st.st_mtime_ns >= orig_st.st_mtime_ns:
+                    send_path = gz_path
+                    send_size = int(gz_st.st_size)
+                    is_gzip = True
+            except OSError:
+                pass
+
         self.send_response(200)
         if content_type:
             self.send_header("content-type", content_type)
-        self.send_header("cache-control", "no-store")
-        self.send_header("content-length", str(len(data)))
+        if disposition:
+            self.send_header("content-disposition", disposition)
+        self.send_header("cache-control", cache_control)
+        if enable_etag:
+            self.send_header("etag", etag)
+        if is_gzip:
+            self.send_header("content-encoding", "gzip")
+            self.send_header("vary", "Accept-Encoding")
+        elif allow_gzip:
+            self.send_header("vary", "Accept-Encoding")
+        self.send_header("content-length", str(send_size))
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(data)
+            with open(send_path, "rb") as handle:
+                while True:
+                    chunk = handle.read(_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
         return True
 
     def _request_referer_file_ref(self):
@@ -319,7 +415,15 @@ class Handler(BaseHTTPRequestHandler):
             self._plain(403, "Forbidden")
             return
         if os.path.isfile(file_path):
-            self._serve_static_file(file_path, content_type_for_static_asset(file_path) or None)
+            is_hashed_asset = request_path.startswith("/assets/")
+            ext = os.path.splitext(file_path)[1].lower()
+            self._serve_static_file(
+                file_path,
+                content_type_for_static_asset(file_path) or None,
+                cache_control=_IMMUTABLE_CACHE_CONTROL if is_hashed_asset else "no-store",
+                enable_etag=is_hashed_asset,
+                allow_gzip=is_hashed_asset and (ext in _COMPRESSIBLE_STATIC_EXTS),
+            )
             return
         if request_path.startswith("/assets/"):
             self.send_response(404)
@@ -390,42 +494,60 @@ class Handler(BaseHTTPRequestHandler):
         if not candidate or not os.path.isfile(candidate):
             self._send_json(404, {"error": "Not found"})
             return
-        with open(candidate, "rb") as handle:
-            data = handle.read()
         content_type = _Ctx.backend.content_type_for_path(candidate) or "application/octet-stream"
         disposition = None
         if download:
             disposition = enc.attachment_content_disposition(os.path.basename(candidate))
-        self._send_bytes(200, data, content_type, disposition=disposition)
+            self._serve_static_file(
+                candidate,
+                content_type,
+                cache_control="no-store",
+                enable_etag=False,
+                allow_gzip=False,
+                disposition=disposition,
+            )
+            return
+        is_versioned = bool((q.get("v") or "").strip()) or bool(_IMMUTABLE_COMPONENT_GLB_RE.search(candidate))
+        cache_control = _IMMUTABLE_CACHE_CONTROL if is_versioned else "no-cache"
+        allow_gzip = candidate.lower().endswith(".glb")
+        self._serve_static_file(
+            candidate,
+            content_type,
+            cache_control=cache_control,
+            enable_etag=True,
+            allow_gzip=allow_gzip,
+        )
 
     def _artifact_build(self, q):
-        import time as _t
-
-        timing = os.environ.get("VIEWER_TIMING_LOG") == "1"
-        t0 = _t.perf_counter()
+        t0 = time.perf_counter()
         root_dir = self._root_dir(q)
         catalog = _Ctx.backend.read_catalog(root_dir=root_dir, file_ref=q.get("file", ""))
-        t_cat1 = _t.perf_counter()
+        t_cat1 = time.perf_counter()
         resolved = _Ctx.backend.resolve_root(root_dir)
-        t_root = _t.perf_counter()
-        result = _Ctx.backend.resolve_artifact(q.get("file", ""), q.get("force", "") == "1", resolved, catalog)
-        t_build = _t.perf_counter()
+        t_root = time.perf_counter()
+        priority = 1 if q.get("priority", "") == "prewarm" else 0
+        result = _Ctx.backend.resolve_artifact(
+            q.get("file", ""), q.get("force", "") == "1", resolved, catalog, priority=priority
+        )
+        t_build = time.perf_counter()
         # Refresh the catalog AFTER the build (even on failure) and attach it, matching Node.
         next_catalog = _Ctx.backend.read_catalog(root_dir=root_dir, file_ref=q.get("file", ""))
-        t_cat2 = _t.perf_counter()
+        t_cat2 = time.perf_counter()
         status = 500 if result.get("ok") is False else 200
         self._send_json(status, {**result, "catalog": next_catalog})
-        if timing:
-            import sys as _sys
-            t_end = _t.perf_counter()
-            print(
-                f"[timing] artifact catalogPre={t_cat1 - t0:.3f}s "
-                f"resolveRoot={t_root - t_cat1:.3f}s build={t_build - t_root:.3f}s "
-                f"catalogPost={t_cat2 - t_build:.3f}s send={t_end - t_cat2:.3f}s "
-                f"total={t_end - t0:.3f}s state={result.get('state')} "
-                f"file={(q.get('file') or '')[:28]}",
-                file=_sys.stderr,
-            )
+        t_end = time.perf_counter()
+        timing_mod.log_timing(
+            "artifact",
+            catalogPre=t_cat1 - t0,
+            resolveRoot=t_root - t_cat1,
+            build=t_build - t_root,
+            catalogPost=t_cat2 - t_build,
+            send=t_end - t_cat2,
+            total=t_end - t0,
+            state=result.get("state"),
+            priority=priority,
+            file=(q.get("file") or "")[:28],
+        )
 
     def _cad_inject(self, q):
         """POST /__cad/inject?task=&file= — ensure the render package for a landed
@@ -514,6 +636,14 @@ def main(argv=None):
 
     httpd = ThreadingHTTPServer((args.host, _Ctx.port), Handler)
     print(f"Python CAD Viewer backend listening on http://{args.host}:{_Ctx.port}/ (local-fs)")
+
+    if os.environ.get("VIEWER_CAD_WARMUP", "1") not in {"0", "false", "no"}:
+        threading.Thread(
+            target=worker_client.warmup_pool,
+            args=(directory_root,),
+            name="cad-worker-pool-warmup",
+            daemon=True,
+        ).start()
 
     def _request_shutdown(signum, _frame):
         # httpd.shutdown() must run off the serve_forever thread (it blocks until

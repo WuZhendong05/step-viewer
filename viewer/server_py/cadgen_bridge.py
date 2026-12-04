@@ -27,7 +27,6 @@ _PYTHONPATH_REL_CANDIDATES = [
 ]
 _CAD_BACKEND_PROBE = (
     "import OCP\n"
-    "import build123d\n"
     "import cadgen.step_artifact\n"
 )
 
@@ -137,13 +136,13 @@ def require_cadgen_runtime(repo_root: str) -> dict:
     raise RuntimeError(
         "CAD Viewer requires a working CAD Python backend before startup.\n"
         f"Selected interpreter: {python}\n"
-        "Required imports: OCP, build123d, cadgen.step_artifact\n"
+        "Required imports: OCP, cadgen.step_artifact\n"
         f"{detail}\n"
         "Set VIEWER_CAD_PYTHON to an absolute Python path with the viewer CAD requirements installed."
     )
 
 
-def run_cadgen(module: str, args, repo_root: str) -> dict:
+def run_cadgen(module: str, args, repo_root: str, *, priority: int = 0) -> dict:
     """Run a cadgen build/export op and return its payload dict (``{ok:false,error}``
     on failure). Prefers the warm worker; falls back to a cold subprocess on any
     worker spawn/transport fault so the path is always available. A worker TIMEOUT
@@ -152,7 +151,7 @@ def run_cadgen(module: str, args, repo_root: str) -> dict:
     try:
         from . import worker_client
 
-        return worker_client.run_cadgen(module, args, repo_root)
+        return worker_client.run_cadgen(module, args, repo_root, priority=priority)
     except worker_client._WorkerTimeout as exc:
         return {"ok": False, "error": f"cadgen worker timed out: {exc}"}
     except worker_client._WorkerError:

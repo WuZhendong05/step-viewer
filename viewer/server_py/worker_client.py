@@ -13,13 +13,15 @@ the effective serialization of the previous per-request subprocess model, but wa
 
 from __future__ import annotations
 
+import heapq
 import json
 import os
 import subprocess
 import sys
 import threading
+import time
 
-from . import cadgen_bridge
+from . import cadgen_bridge, timing
 
 # viewer/ (dev) or the bundled runtime root — the dir that holds the `server_py`
 # package, so the worker resolves as `-m server_py.worker`.
@@ -205,13 +207,9 @@ class CadWorker:
         """Send a request, respawning once on a TRANSPORT fault before giving up. A
         clean protocol-error response propagates without a respawn, and a TIMEOUT is
         never retried (the request itself is dead — recycling the worker is enough)."""
-        import sys as _sys
-        import time as _t
-
-        timing = os.environ.get("VIEWER_TIMING_LOG") == "1"
-        t0 = _t.perf_counter()
+        t0 = time.perf_counter()
         with self._lock:
-            t_lock = _t.perf_counter()
+            t_lock = time.perf_counter()
             recycle = _recycle_after()
             if recycle and self._invokes >= recycle:
                 self._reap()  # bound OCP memory: recycle the warm process
@@ -224,21 +222,33 @@ class CadWorker:
                 self._reap()
                 result = self._send_once(repo_root, method, params)  # one clean retry
             self._invokes += 1
-            if timing:
-                # lockWait is pure queueing behind other builds in this ONE serial
-                # worker; rpc is the actual OCP work (parse + tessellate + inject).
-                t_done = _t.perf_counter()
-                print(
-                    f"[timing] worker lockWait={t_lock - t0:.3f}s "
-                    f"rpc={t_done - t_lock:.3f}s total={t_done - t0:.3f}s method={method}",
-                    file=_sys.stderr,
-                )
+            t_done = time.perf_counter()
+            timing.log_timing(
+                "worker",
+                lockWait=t_lock - t0,
+                rpc=t_done - t_lock,
+                total=t_done - t0,
+                method=method,
+            )
             return result
+
+    def needs_recycle(self) -> bool:
+        recycle = _recycle_after()
+        return bool(recycle and self._invokes >= recycle)
+
+    def recycle_and_warmup(self, repo_root: str = "") -> None:
+        with self._lock:
+            self._reap()
+            self._send_once(repo_root, "warmup", {})
 
     def run_cadgen(self, module: str, args, repo_root: str) -> dict:
         return self._request(
             repo_root, "invoke", {"module": module, "args": list(args), "repo_root": repo_root}
         )
+
+    def warmup(self, repo_root: str = "") -> dict:
+        """Spawn-if-needed and pre-import OCP + cadgen.step_artifact in the worker."""
+        return self._request(repo_root, "warmup", {})
 
     def ping(self, repo_root: str = "") -> dict:
         """Spawn-if-needed and round-trip a health check (OCP is not imported)."""
@@ -260,8 +270,11 @@ def _worker_count() -> int:
 
 
 _POOL: list[CadWorker] = []
+_IDLE: list[CadWorker] = []
+_WAITERS: list[tuple[int, int, threading.Event, list]] = []
+_WAITER_SEQ = 0
 _POOL_LOCK = threading.Lock()
-_RR = 0
+_POOL_COND = threading.Condition(_POOL_LOCK)
 
 
 def _ensure_pool() -> list[CadWorker]:
@@ -275,20 +288,86 @@ def _ensure_pool() -> list[CadWorker]:
                 worker = CadWorker()
                 atexit.register(worker.close)
                 _POOL.append(worker)
+                _IDLE.append(worker)
         return _POOL
 
 
-def _pick() -> CadWorker:
-    """Idle-first dispatch, round-robin fallback when every worker is busy."""
-    global _RR
-    pool = _ensure_pool()
-    for worker in pool:
-        if not worker._slot.locked():
-            return worker
-    with _POOL_LOCK:
-        worker = pool[_RR % len(pool)]
-        _RR += 1
-    return worker
+def _acquire_worker(priority: int = 0) -> CadWorker:
+    """Acquire ANY idle worker (alive warm workers preferred), or wait in priority order."""
+    global _WAITER_SEQ
+    _ensure_pool()
+    with _POOL_COND:
+        if _IDLE:
+            # Prefer an already-alive warm worker over a cold unspawned one.
+            for idx, candidate in enumerate(_IDLE):
+                if candidate._alive():
+                    return _IDLE.pop(idx)
+            return _IDLE.pop(0)
+        event = threading.Event()
+        holder: list[CadWorker] = []
+        _WAITER_SEQ += 1
+        entry = (int(priority), _WAITER_SEQ, event, holder)
+        heapq.heappush(_WAITERS, entry)
+    event.wait()
+    return holder[0]
+
+
+def _hand_off_or_idle(worker: CadWorker) -> None:
+    with _POOL_COND:
+        while _WAITERS:
+            _prio, _seq, event, holder = heapq.heappop(_WAITERS)
+            holder.append(worker)
+            event.set()
+            return
+        if worker not in _IDLE:
+            _IDLE.append(worker)
+
+
+def _release_worker(worker: CadWorker, repo_root: str) -> None:
+    """Return a finished worker to the pool; asynchronously recycle in background when due."""
+    if worker.needs_recycle():
+        with _POOL_COND:
+            has_other_capacity = len(_POOL) > 1 or not _WAITERS
+        if has_other_capacity:
+            def _bg_recycle() -> None:
+                try:
+                    worker.recycle_and_warmup(repo_root)
+                except Exception:  # noqa: BLE001 — next request will respawn cleanly
+                    pass
+                _hand_off_or_idle(worker)
+
+            threading.Thread(
+                target=_bg_recycle,
+                name="cad-worker-recycle",
+                daemon=True,
+            ).start()
+            return
+    _hand_off_or_idle(worker)
+
+
+def warmup_pool(repo_root: str = "") -> None:
+    """Pre-spawn and warm all configured CAD workers in parallel background threads."""
+    if not _worker_enabled():
+        return
+    pool = list(_ensure_pool())
+
+    def _warm_one() -> None:
+        worker = _acquire_worker(priority=10)
+        try:
+            worker.warmup(repo_root)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _hand_off_or_idle(worker)
+
+    threads = [
+        threading.Thread(target=_warm_one, name=f"cad-worker-warmup-{i}", daemon=True)
+        for i in range(len(pool))
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60.0)
 
 
 def get_client() -> CadWorker:
@@ -296,19 +375,28 @@ def get_client() -> CadWorker:
     return _ensure_pool()[0]
 
 
-def run_cadgen(module: str, args, repo_root: str) -> dict:
+def run_cadgen(module: str, args, repo_root: str, *, priority: int = 0) -> dict:
     """Warm-worker equivalent of :func:`cadgen_bridge.run_cadgen`. Raises
     :class:`_WorkerError` on a transport/spawn fault (caller falls back to cold).
 
-    Dispatches to the least-busy worker in the pool: independent parts build in
-    parallel (cadgen locks per package), while a fully busy pool queues on the
-    picked worker's slot exactly like the old single-worker model.
+    Dispatches to ANY free worker in the pool (with priority ordering when
+    saturated: ``priority=0`` interactive opens preempt ``priority=1`` prewarms),
+    eliminating round-robin head-of-line blocking behind slow heavy parts.
     """
     if not _worker_enabled():
         raise _WorkerError("warm worker disabled (VIEWER_CAD_WORKER=0)")
-    worker = _pick()
-    worker._slot.acquire()  # blocks only when every worker is busy (queueing)
+    t_q0 = time.perf_counter()
+    worker = _acquire_worker(priority=priority)
+    t_q1 = time.perf_counter()
     try:
-        return worker.run_cadgen(module, args, repo_root)
+        result = worker.run_cadgen(module, args, repo_root)
+        if t_q1 - t_q0 > 0.002:
+            timing.log_timing(
+                "worker_pool",
+                queueWait=t_q1 - t_q0,
+                priority=priority,
+                module=module,
+            )
+        return result
     finally:
-        worker._slot.release()
+        _release_worker(worker, repo_root)

@@ -135,6 +135,7 @@ _SIDE_KEY_COMPONENT_LIMIT = 1 << 31
 # Per-triangle side node pairs are ((t1, t2), (t2, t0), (t0, t1)).
 _SIDE_LEFT_COLUMNS = (1, 2, 0)
 _SIDE_RIGHT_COLUMNS = (2, 0, 1)
+_BARY_EYE = numpy.eye(3, dtype=numpy.float32) if numpy is not None else None
 
 
 def _encoded_edge_side_table(
@@ -253,14 +254,14 @@ def _append_face_payload_numpy(
     The output must stay byte-identical to the Python path, so any input this
     path cannot reproduce exactly is rejected before mutating the payload.
     """
-    if not nodes or not triangles:
+    if not len(nodes) or not len(triangles):
         return True
     if len(node_normals) != len(nodes):
         node_normals = [(0.0, 0.0, 1.0)] * len(nodes)
     try:
-        node_array = numpy.asarray(nodes, dtype=numpy.float64)
-        normal_array = numpy.asarray(node_normals, dtype=numpy.float64)
-        triangle_array = numpy.asarray(triangles, dtype=numpy.int64)
+        node_array = nodes if isinstance(nodes, numpy.ndarray) and nodes.dtype == numpy.float64 else numpy.asarray(nodes, dtype=numpy.float64)
+        normal_array = node_normals if isinstance(node_normals, numpy.ndarray) and node_normals.dtype == numpy.float64 else numpy.asarray(node_normals, dtype=numpy.float64)
+        triangle_array = triangles if isinstance(triangles, numpy.ndarray) and triangles.dtype == numpy.int64 else numpy.asarray(triangles, dtype=numpy.int64)
         side_table = (
             _encoded_edge_side_table(edge_side_ordinals) if include_surface_edges else None
         )
@@ -374,7 +375,7 @@ def _append_face_payload_numpy(
     positions.frombytes(gathered_positions.astype(numpy.float32).tobytes())
     normals.frombytes(normal_columns[triangle_array].astype(numpy.float32).tobytes())
     barycentrics.frombytes(
-        numpy.tile(numpy.eye(3, dtype=numpy.float32), (triangle_count, 1)).tobytes()
+        numpy.broadcast_to(_BARY_EYE, (triangle_count, 3, 3)).tobytes()
     )
     # Every vertex of a triangle carries that triangle's full side triplet.
     edge_classes.frombytes(
@@ -521,10 +522,16 @@ def prototype_glb_mesh_payload(
             continue
         face_hash = int(face_entry.get("shapeHash") or 0)
         face_ordinal = int(face_entry.get("ordinal") or 0)
-        triangles = face_entry.get("triangles", ())
-        nodes = face_entry.get("triangleNodes", ())
-        node_normals = face_entry.get("triangleNormals", ())
-        if not node_normals:
+        triangles = face_entry.get("trianglesArray")
+        if triangles is None:
+            triangles = face_entry.get("triangles", ())
+        nodes = face_entry.get("nodesArray")
+        if nodes is None:
+            nodes = face_entry.get("triangleNodes", ())
+        node_normals = face_entry.get("normalsArray")
+        if node_normals is None:
+            node_normals = face_entry.get("triangleNormals", ())
+        if not len(node_normals):
             normal = face_entry.get("normal") or (0.0, 0.0, 1.0)
             node_normals = [normal] * len(nodes)
         _append_face_payload(

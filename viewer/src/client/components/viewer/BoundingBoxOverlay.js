@@ -29,72 +29,79 @@ export default function BoundingBoxOverlay({ overlay }) {
   });
 
   return (
-    <svg
-      className="pointer-events-none absolute inset-0 z-20 h-full w-full text-foreground"
-      viewBox={`0 0 ${overlay.width} ${overlay.height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <defs>
-        {/* orient=auto-start-reverse 让同一个 marker 在两端都朝外指，
-            正是尺寸线的画法（箭头在尺寸线两端、尖端顶住引出线）。 */}
-        <marker
-          id={DIM_ARROW_ID}
-          viewBox="0 0 10 10"
-          refX="10"
-          refY="5"
-          markerWidth="7"
-          markerHeight="7"
-          orient="auto-start-reverse"
-        >
-          <path d="M0 1L10 5L0 9Z" fill="currentColor" />
-        </marker>
-      </defs>
-
-      <g stroke={BOX_COLOR} strokeWidth={1} strokeDasharray={BOX_DASH} fill="none">
-        {visible.map(({ edge, index }) => (
-          <line key={`v${index}`} x1={edge.ax} y1={edge.ay} x2={edge.bx} y2={edge.by} />
-        ))}
-      </g>
-
-      {overlay.dimensions.map((dimension) => (
-        <g key={`dim${dimension.axis}`}>
-          <g stroke="currentColor" strokeWidth={0.6} fill="none">
-            {dimension.extensions.map((extension, index) => (
-              <line
-                key={`e${index}`}
-                x1={extension.from.x}
-                y1={extension.from.y}
-                x2={extension.to.x}
-                y2={extension.to.y}
-              />
-            ))}
-          </g>
-          <line
-            x1={dimension.from.x}
-            y1={dimension.from.y}
-            x2={dimension.to.x}
-            y2={dimension.to.y}
-            stroke="currentColor"
-            strokeWidth={0.9}
-            fill="none"
-            markerStart={`url(#${DIM_ARROW_ID})`}
-            markerEnd={`url(#${DIM_ARROW_ID})`}
-          />
-          <text
-            x={dimension.label.x}
-            y={dimension.label.y}
-            textAnchor="middle"
-            dominantBaseline="central"
-            fontSize={13}
-            fontWeight={500}
-            fill="currentColor"
-            fontFamily="var(--font-sans)"
+    <>
+      {overlay.dimensions.length > 0 ? (
+        <div className="sr-only">
+          {`外包围盒尺寸：${overlay.dimensions.map((d) => d.label.text).join(" × ")}`}
+        </div>
+      ) : null}
+      <svg
+        className="pointer-events-none absolute inset-0 z-20 h-full w-full text-foreground"
+        viewBox={`0 0 ${overlay.width} ${overlay.height}`}
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <defs>
+          {/* orient=auto-start-reverse 让同一个 marker 在两端都朝外指，
+              正是尺寸线的画法（箭头在尺寸线两端、尖端顶住引出线）。 */}
+          <marker
+            id={DIM_ARROW_ID}
+            viewBox="0 0 10 10"
+            refX="10"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
           >
-            {dimension.label.text}
-          </text>
+            <path d="M0 1L10 5L0 9Z" fill="currentColor" />
+          </marker>
+        </defs>
+
+        <g stroke={BOX_COLOR} strokeWidth={1} strokeDasharray={BOX_DASH} fill="none">
+          {visible.map(({ edge, index }) => (
+            <line key={`v${index}`} x1={edge.ax} y1={edge.ay} x2={edge.bx} y2={edge.by} />
+          ))}
         </g>
-      ))}
-    </svg>
+
+        {overlay.dimensions.map((dimension) => (
+          <g key={`dim${dimension.axis}`}>
+            <g stroke="currentColor" strokeWidth={0.6} fill="none">
+              {dimension.extensions.map((extension, index) => (
+                <line
+                  key={`e${index}`}
+                  x1={extension.from.x}
+                  y1={extension.from.y}
+                  x2={extension.to.x}
+                  y2={extension.to.y}
+                />
+              ))}
+            </g>
+            <line
+              x1={dimension.from.x}
+              y1={dimension.from.y}
+              x2={dimension.to.x}
+              y2={dimension.to.y}
+              stroke="currentColor"
+              strokeWidth={0.9}
+              fill="none"
+              markerStart={`url(#${DIM_ARROW_ID})`}
+              markerEnd={`url(#${DIM_ARROW_ID})`}
+            />
+            <text
+              x={dimension.label.x}
+              y={dimension.label.y}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize={13}
+              fontWeight={500}
+              fill="currentColor"
+              fontFamily="var(--font-sans)"
+            >
+              {dimension.label.text}
+            </text>
+          </g>
+        ))}
+      </svg>
+    </>
   );
 }

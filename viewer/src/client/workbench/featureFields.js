@@ -17,19 +17,11 @@
 //
 // 这个模块不碰 React、不碰 DOM，只吃 item 吐数据，因此可以直接单测。
 
+import { formatDim } from "./formatDim.js";
+
 /** 与 featureRecognition.js 的 fmtDim 同规则：最多两位小数、去掉尾随零。 */
 export function formatFieldNumber(value) {
-  // ⚠️ 必须先挡住 null / undefined / 空串：Number(null) === 0、Number("") === 0，
-  // 直接转换会把"字段缺失"渲染成一个假的 0（原 fmtDim 就有这个问题）。
-  if (value == null || value === "") {
-    return "";
-  }
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
-    return String(value);
-  }
-  // toFixed(2) 保证一定带小数点，所以 /\.?0+$/ 不会误吃掉整数末尾的零（如 100 → 100）
-  return String(numeric.toFixed(2)).replace(/\.?0+$/, "") || "0";
+  return formatDim(value, { fallbackToRaw: true });
 }
 
 const num = formatFieldNumber;

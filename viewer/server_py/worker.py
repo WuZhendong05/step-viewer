@@ -52,33 +52,51 @@ INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
 
-def _module_dispatch():
-    """Map a cadgen CLI module name to its in-process payload entrypoint. Imported
-    lazily inside the worker process so the (warm) OCP import happens here, not in
-    the parent server."""
-    from cadgen import dxf_artifact, implicit_artifact, implicit_export, step_artifact, step_export_target
-
-    return {
-        "cadgen.dxf_artifact": dxf_artifact.run_cli_payload,
-        "cadgen.implicit_artifact": implicit_artifact.run_cli_payload,
-        "cadgen.implicit_export": implicit_export.run_cli_payload,
-        "cadgen.step_artifact": step_artifact.run_cli_payload,
-        "cadgen.step_export_target": step_export_target.run_cli_payload,
-    }
-
+_LAZY_MODULES = {
+    "cadgen.dxf_artifact": "cadgen.dxf_artifact",
+    "cadgen.implicit_artifact": "cadgen.implicit_artifact",
+    "cadgen.implicit_export": "cadgen.implicit_export",
+    "cadgen.step_artifact": "cadgen.step_artifact",
+    "cadgen.step_export_target": "cadgen.step_export_target",
+}
 
 _DISPATCH = None
+_LOADED_RUNNERS: dict[str, object] = {}
+
+
+def _resolve_runner(module: str):
+    # Preserve test hook: tests inject a stub dict into worker._DISPATCH.
+    if _DISPATCH is not None:
+        return _DISPATCH.get(module)
+    runner = _LOADED_RUNNERS.get(module)
+    if runner is not None:
+        return runner
+    mod_name = _LAZY_MODULES.get(module)
+    if mod_name is None:
+        return None
+    import importlib
+
+    loaded = importlib.import_module(mod_name)
+    runner = loaded.run_cli_payload
+    _LOADED_RUNNERS[module] = runner
+    return runner
+
+
+def _warmup() -> dict:
+    """Pre-import pure-OCP STEP artifact runtime without pulling build123d/DXF/implicit."""
+    import importlib
+
+    importlib.import_module("OCP")
+    importlib.import_module("cadgen.step_artifact")
+    return {"ok": True, "pid": os.getpid(), "warm": True}
 
 
 def _invoke(params: dict) -> dict:
     """Handle an ``invoke`` request: run the requested cadgen CLI module in-process,
     warm, and return its payload dict. Build/export failures become an
     ``{"ok": false, "error": ...}`` result (not a JSON-RPC error)."""
-    global _DISPATCH
-    if _DISPATCH is None:
-        _DISPATCH = _module_dispatch()
     module = str(params.get("module") or "")
-    run = _DISPATCH.get(module)
+    run = _resolve_runner(module)
     if run is None:
         return {"ok": False, "error": f"Unknown cadgen module for worker: {module!r}"}
     args = list(params.get("args") or [])
@@ -108,6 +126,8 @@ def _handle(request: dict) -> dict | None:
         return _error(req_id, INVALID_PARAMS, "params must be an object")
     if method == "invoke":
         return _result(req_id, _invoke(params))
+    if method == "warmup":
+        return _result(req_id, _warmup())
     if method == "ping":
         return _result(req_id, {"ok": True, "pid": os.getpid()})
     if method == "shutdown":
