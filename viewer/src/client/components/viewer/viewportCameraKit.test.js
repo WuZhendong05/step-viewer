@@ -5,6 +5,8 @@ import * as THREE from "three";
 import {
   applyViewRotationDelta,
   clamp,
+  readViewPlaneOrientation,
+  VIEW_PLANE_FACE_BY_ID,
   viewGroupQuaternionForPreset,
   viewportFitScale,
   viewRotationForCameraPose
@@ -101,6 +103,41 @@ test("viewGroupQuaternionForPreset points the top face at the pinned camera", ()
   const topWorld = new THREE.Vector3(0, 0, 1).applyQuaternion(quaternion);
   const viewOffset = new THREE.Vector3().copy(runtime.camera.position).sub(runtime.controls.target).normalize();
   assert.ok(topWorld.dot(viewOffset) > 0.999, `top face should face the camera, dot=${topWorld.dot(viewOffset)}`);
+});
+
+test("top/bottom edges and corners keep Z-up upright without skew", () => {
+  const runtime = makeRuntime();
+  for (const dir of [
+    [0, -1, 1],
+    [1, 0, 1],
+    [0, -1, -1],
+    [-1, 0, -1],
+    [1, -1, 1],
+    [-1, 1, -1]
+  ]) {
+    const quaternion = viewGroupQuaternionForPreset(runtime, { direction: dir, up: [0, 0, 1] });
+    assert.ok(quaternion, "expected a quaternion");
+    runtime.viewGroup.quaternion.copy(quaternion);
+    const orientation = readViewPlaneOrientation(runtime);
+    const camForward = new THREE.Vector3(orientation.x[2], orientation.y[2], orientation.z[2]).normalize();
+    const expectedDir = new THREE.Vector3(...dir).normalize();
+    assert.ok(expectedDir.dot(camForward) > 0.9999, `direction should align exactly, dot=${expectedDir.dot(camForward)}`);
+    assert.ok(Math.abs(orientation.z[0]) < 1e-6, `world Z must have zero sideways tilt, got ${orientation.z[0]}`);
+    assert.ok(orientation.z[1] > 0.5, `world Z must point upward on screen, got ${orientation.z[1]}`);
+  }
+});
+
+test("bottom view preset keeps +X right and -Y up for upright bottom label", () => {
+  const runtime = makeRuntime();
+  const bottom = VIEW_PLANE_FACE_BY_ID.zNeg;
+  assert.deepEqual(bottom.up, [0, -1, 0]);
+  const quaternion = viewGroupQuaternionForPreset(runtime, bottom);
+  assert.ok(quaternion, "expected a quaternion");
+  const bottomWorld = new THREE.Vector3(0, 0, -1).applyQuaternion(quaternion);
+  const viewOffset = new THREE.Vector3().copy(runtime.camera.position).sub(runtime.controls.target).normalize();
+  assert.ok(bottomWorld.dot(viewOffset) > 0.999, "bottom face should face the camera");
+  const frontWorld = new THREE.Vector3(0, -1, 0).applyQuaternion(quaternion);
+  assert.ok(frontWorld.dot(runtime.camera.up) > 0.8, "front (-Y) should align toward screen up in bottom view");
 });
 
 test("viewRotationForCameraPose migrates a legacy top view to a model rotation", () => {

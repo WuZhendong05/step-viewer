@@ -1,18 +1,17 @@
 import { useCallback, useRef, useState } from "react";
+import { VIEW_PLANE_ACTIVE_DOT_THRESHOLD } from "./viewportCameraKit";
 
 // CAD-style ViewCube (top-right corner of the viewport). The cube is DYNAMIC:
-// its faces/edges/corners are projected from a real 3D cube using the live
-// camera orientation, so rotating the model rotates the cube with it — the
-// cube always shows exactly which way the camera is looking.
+// its faces/bevel-edges/corner-facets are projected from a real 3D chamfered
+// cube using the live camera orientation, so rotating the model rotates the
+// cube with it — the cube always shows exactly which way the camera is looking.
 //
 // Interaction model matches mainstream CAD viewers:
 //   - face   -> orthogonal view (top / bottom / front / back / left / right)
 //   - edge   -> 45° axonometric view (two axes at once)
 //   - corner -> isometric view (three axes at once)
 //   - drag   -> free orbit; the model rotates with the cube
-//   - home   -> reset to the default isometric view
-// The cube is translucent (60%) at rest and opaque on hover; the currently
-// facing element is highlighted. Rendered in white line style.
+// Rendered as a Nord-toned chamfered engineering die (rhombicuboctahedron).
 
 const ORIENTATION_FALLBACK = Object.freeze({
   x: [1, 0, 0],
@@ -20,16 +19,12 @@ const ORIENTATION_FALLBACK = Object.freeze({
   z: [0, 0, 1]
 });
 
-const DEFAULT_VIEW_PLANE_PALETTE = Object.freeze({
-  center: {
-    fill: [255, 255, 255],
-    stroke: [255, 255, 255]
-  }
-});
-
 const VIEW_CUBE_SIZE = "5.75rem";
-const VIEW_CUBE_REST_OPACITY = 0.6;
+const VIEW_CUBE_REST_OPACITY = 0.85;
 const VIEW_CUBE_HOVER_OPACITY = 1;
+const CHAMFER_RATIO = 0.72;
+const VIEW_CUBE_PROJECT_SCALE = 22.5;
+const VIEW_CUBE_PROJECT_CENTER = Object.freeze({ x: 50, y: 50 });
 
 // World-space directions for the cube's orthographic face views. +Z is "up"
 // (WORLD_UP); -Y faces the camera at rest, +X is to the right. These ids are
@@ -62,43 +57,42 @@ const FACE_TITLE_BY_ID = Object.freeze({
   xNeg: "左视图"
 });
 
-// --- 3D cube geometry -------------------------------------------------------
-// 8 vertices of a unit cube centered at the origin.
-const CUBE_VERTICES = [
-  [-1, -1, -1], // 0: down-front-left
-  [1, -1, -1], // 1: down-front-right
-  [1, 1, -1], // 2: down-back-right
-  [-1, 1, -1], // 3: down-back-left
-  [-1, -1, 1], // 4: up-front-left
-  [1, -1, 1], // 5: up-front-right
-  [1, 1, 1], // 6: up-back-right
-  [-1, 1, 1] // 7: up-back-left
-];
+// Local screen-right (ex) and screen-down (ey) unit axes for each face, used
+// to place the 4 square face vertices and compute the 2D affine label matrix.
+const FACE_LOCAL_AXES = Object.freeze({
+  z: { ex: [1, 0, 0], ey: [0, -1, 0] },
+  zNeg: { ex: [1, 0, 0], ey: [0, 1, 0] },
+  yNeg: { ex: [1, 0, 0], ey: [0, 0, -1] },
+  y: { ex: [-1, 0, 0], ey: [0, 0, -1] },
+  x: { ex: [0, 1, 0], ey: [0, 0, -1] },
+  xNeg: { ex: [0, -1, 0], ey: [0, 0, -1] }
+});
 
-// Six faces: vertex indices (counter-clockwise from outside) + world normal.
+// --- 3D chamfered cube geometry ---------------------------------------------
+// Six orthogonal faces of a chamfered cube (rhombicuboctahedron).
 const CUBE_FACES = [
-  { faceId: "z", vertices: [4, 5, 6, 7] },
-  { faceId: "zNeg", vertices: [1, 0, 3, 2] },
-  { faceId: "yNeg", vertices: [0, 1, 5, 4] },
-  { faceId: "y", vertices: [2, 3, 7, 6] },
-  { faceId: "x", vertices: [1, 2, 6, 5] },
-  { faceId: "xNeg", vertices: [3, 0, 4, 7] }
+  { faceId: "z" },
+  { faceId: "zNeg" },
+  { faceId: "yNeg" },
+  { faceId: "y" },
+  { faceId: "x" },
+  { faceId: "xNeg" }
 ];
 
-// Twelve edges: vertex pairs + the two adjacent face normals.
+// Twelve edges: two adjacent face normals.
 const CUBE_EDGES = [
-  { id: "edge-top-front", a: "z", b: "yNeg", vertices: [4, 5], title: "前上轴测视图" },
-  { id: "edge-top-back", a: "z", b: "y", vertices: [7, 6], title: "后上轴测视图" },
-  { id: "edge-top-left", a: "z", b: "xNeg", vertices: [4, 7], title: "左上轴测视图" },
-  { id: "edge-top-right", a: "z", b: "x", vertices: [5, 6], title: "右上轴测视图" },
-  { id: "edge-bottom-front", a: "zNeg", b: "yNeg", vertices: [0, 1], title: "前下轴测视图" },
-  { id: "edge-bottom-back", a: "zNeg", b: "y", vertices: [3, 2], title: "后下轴测视图" },
-  { id: "edge-bottom-left", a: "zNeg", b: "xNeg", vertices: [3, 0], title: "左下轴测视图" },
-  { id: "edge-bottom-right", a: "zNeg", b: "x", vertices: [2, 1], title: "右下轴测视图" },
-  { id: "edge-front-left", a: "yNeg", b: "xNeg", vertices: [0, 4], title: "前左轴测视图" },
-  { id: "edge-front-right", a: "yNeg", b: "x", vertices: [1, 5], title: "前右轴测视图" },
-  { id: "edge-back-left", a: "y", b: "xNeg", vertices: [3, 7], title: "后左轴测视图" },
-  { id: "edge-back-right", a: "y", b: "x", vertices: [2, 6], title: "后右轴测视图" }
+  { id: "edge-top-front", a: "z", b: "yNeg", title: "前上轴测视图" },
+  { id: "edge-top-back", a: "z", b: "y", title: "后上轴测视图" },
+  { id: "edge-top-left", a: "z", b: "xNeg", title: "左上轴测视图" },
+  { id: "edge-top-right", a: "z", b: "x", title: "右上轴测视图" },
+  { id: "edge-bottom-front", a: "zNeg", b: "yNeg", title: "前下轴测视图" },
+  { id: "edge-bottom-back", a: "zNeg", b: "y", title: "后下轴测视图" },
+  { id: "edge-bottom-left", a: "zNeg", b: "xNeg", title: "左下轴测视图" },
+  { id: "edge-bottom-right", a: "zNeg", b: "x", title: "右下轴测视图" },
+  { id: "edge-front-left", a: "yNeg", b: "xNeg", title: "前左轴测视图" },
+  { id: "edge-front-right", a: "yNeg", b: "x", title: "前右轴测视图" },
+  { id: "edge-back-left", a: "y", b: "xNeg", title: "后左轴测视图" },
+  { id: "edge-back-right", a: "y", b: "x", title: "后右轴测视图" }
 ];
 
 // Eight corners: the vertex index + its three adjacent face normals.
@@ -120,15 +114,11 @@ const CUBE_CORNERS = [
 // Clicking computes the rotated view direction at click time and navigates to
 // it, so each arrow lands exactly on the adjacent orthographic/axonometric view.
 const NAV_ARROWS = Object.freeze([
-  { id: "nav-up", cx: 50, cy: 7, title: "向上旋转视图", path: "M50 3 L55 12 L45 12 Z", direction: "up" },
-  { id: "nav-down", cx: 50, cy: 93, title: "向下旋转视图", path: "M50 97 L55 88 L45 88 Z", direction: "down" },
-  { id: "nav-left", cx: 8, cy: 50, title: "向左旋转视图", path: "M3 50 L12 45 L12 55 Z", direction: "left" },
-  { id: "nav-right", cx: 92, cy: 50, title: "向右旋转视图", path: "M97 50 L88 45 L88 55 Z", direction: "right" }
+  { id: "nav-up", cx: 50, cy: 7, title: "向上旋转视图", chevron: "M46.5 9.5 L50 5.5 L53.5 9.5", direction: "up" },
+  { id: "nav-down", cx: 50, cy: 93, title: "向下旋转视图", chevron: "M46.5 90.5 L50 94.5 L53.5 90.5", direction: "down" },
+  { id: "nav-left", cx: 8, cy: 50, title: "向左旋转视图", chevron: "M9.5 46.5 L5.5 50 L9.5 53.5", direction: "left" },
+  { id: "nav-right", cx: 92, cy: 50, title: "向右旋转视图", chevron: "M90.5 46.5 L94.5 50 L90.5 53.5", direction: "right" }
 ]);
-
-function clamp(value, min, max) {
-  return Math.min(Math.max(value, min), max);
-}
 
 function normalizeCssLength(value, fallback = "") {
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
@@ -194,8 +184,9 @@ function faceDirectionForId(faceId) {
 }
 
 // Which cube element (face/edge/corner) currently faces the camera: the one
-// whose projected direction has the largest +Z (toward-viewer) component.
-function closestViewElementId(orientation, elements) {
+// whose projected direction has the largest +Z (toward-viewer) component, only
+// reported as active when aligned within `minDot`.
+function closestViewElementId(orientation, elements, minDot = -Infinity) {
   let bestId = "";
   let bestScore = -Infinity;
   for (const element of elements) {
@@ -205,7 +196,7 @@ function closestViewElementId(orientation, elements) {
       bestId = element.id;
     }
   }
-  return bestId;
+  return bestScore >= minDot ? bestId : "";
 }
 
 // Rotate a world direction by 90° about `axis` (Rodrigues rotation). Used by the
@@ -237,25 +228,194 @@ function normalizeVector(vector) {
   return vector.map((component) => component / magnitude);
 }
 
+function dotProduct(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function crossProduct(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0]
+  ];
+}
+
+function projectPoint(orientation, vertex) {
+  const projected = projectDirection(orientation, vertex);
+  return {
+    x: VIEW_CUBE_PROJECT_CENTER.x + projected[0] * VIEW_CUBE_PROJECT_SCALE,
+    y: VIEW_CUBE_PROJECT_CENTER.y - projected[1] * VIEW_CUBE_PROJECT_SCALE,
+    depth: projected[2]
+  };
+}
+
+/**
+ * Project all visible facets (6 square faces, 12 edge bevel strips, 8 corner
+ * triangles) of the chamfered die and sort far-to-near for painter's order.
+ */
+function buildChamferFacets(orientation) {
+  const c = CHAMFER_RATIO;
+  const facets = [];
+
+  for (const face of CUBE_FACES) {
+    const normal = faceDirectionForId(face.faceId);
+    const normalProjected = projectDirection(orientation, normal);
+    if (normalProjected[2] <= 0.01) {
+      continue;
+    }
+    const { ex, ey } = FACE_LOCAL_AXES[face.faceId];
+    const vertices3d = [
+      [normal[0] - c * ex[0] - c * ey[0], normal[1] - c * ex[1] - c * ey[1], normal[2] - c * ex[2] - c * ey[2]],
+      [normal[0] + c * ex[0] - c * ey[0], normal[1] + c * ex[1] - c * ey[1], normal[2] + c * ex[2] - c * ey[2]],
+      [normal[0] + c * ex[0] + c * ey[0], normal[1] + c * ex[1] + c * ey[1], normal[2] + c * ex[2] + c * ey[2]],
+      [normal[0] - c * ex[0] + c * ey[0], normal[1] - c * ex[1] + c * ey[1], normal[2] - c * ex[2] + c * ey[2]]
+    ];
+    const points = vertices3d.map((vertex) => projectPoint(orientation, vertex));
+    const depth = points.reduce((sum, point) => sum + point.depth, 0) / points.length;
+    const pEx = projectDirection(orientation, ex);
+    const pEy = projectDirection(orientation, ey);
+    const fcX = VIEW_CUBE_PROJECT_CENTER.x + normalProjected[0] * VIEW_CUBE_PROJECT_SCALE;
+    const fcY = VIEW_CUBE_PROJECT_CENTER.y - normalProjected[1] * VIEW_CUBE_PROJECT_SCALE;
+    const ex2X = pEx[0] * VIEW_CUBE_PROJECT_SCALE;
+    const ex2Y = -pEx[1] * VIEW_CUBE_PROJECT_SCALE;
+    const ey2X = pEy[0] * VIEW_CUBE_PROJECT_SCALE;
+    const ey2Y = -pEy[1] * VIEW_CUBE_PROJECT_SCALE;
+    facets.push({
+      kind: "face",
+      id: `face:${face.faceId}`,
+      faceId: face.faceId,
+      label: FACE_LABEL_BY_ID[face.faceId],
+      title: FACE_TITLE_BY_ID[face.faceId],
+      direction: normal,
+      nz: normalProjected[2],
+      points,
+      depth,
+      textMatrix: `matrix(${ex2X.toFixed(4)} ${ex2Y.toFixed(4)} ${ey2X.toFixed(4)} ${ey2Y.toFixed(4)} ${fcX.toFixed(4)} ${fcY.toFixed(4)})`
+    });
+  }
+
+  for (const edge of CUBE_EDGES) {
+    const na = faceDirectionForId(edge.a);
+    const nb = faceDirectionForId(edge.b);
+    const normal = addDirection(na, nb);
+    const normalProjected = projectDirection(orientation, normal);
+    if (normalProjected[2] <= 0.01) {
+      continue;
+    }
+    const tangent = crossProduct(na, nb);
+    const vertices3d = [
+      [na[0] + c * nb[0] - c * tangent[0], na[1] + c * nb[1] - c * tangent[1], na[2] + c * nb[2] - c * tangent[2]],
+      [na[0] + c * nb[0] + c * tangent[0], na[1] + c * nb[1] + c * tangent[1], na[2] + c * nb[2] + c * tangent[2]],
+      [nb[0] + c * na[0] + c * tangent[0], nb[1] + c * na[1] + c * tangent[1], nb[2] + c * na[2] + c * tangent[2]],
+      [nb[0] + c * na[0] - c * tangent[0], nb[1] + c * na[1] - c * tangent[1], nb[2] + c * na[2] - c * tangent[2]]
+    ];
+    const points = vertices3d.map((vertex) => projectPoint(orientation, vertex));
+    const depth = points.reduce((sum, point) => sum + point.depth, 0) / points.length;
+    facets.push({
+      kind: "edge",
+      id: edge.id,
+      edge,
+      title: edge.title,
+      direction: normal,
+      nz: normalProjected[2],
+      points,
+      depth
+    });
+  }
+
+  for (const corner of CUBE_CORNERS) {
+    const [f0, f1, f2] = corner.faces;
+    const n0 = faceDirectionForId(f0);
+    const n1 = faceDirectionForId(f1);
+    const n2 = faceDirectionForId(f2);
+    const normal = addDirection(n0, n1, n2);
+    const normalProjected = projectDirection(orientation, normal);
+    if (normalProjected[2] <= 0.01) {
+      continue;
+    }
+    const vertices3d = [
+      [n0[0] + c * n1[0] + c * n2[0], n0[1] + c * n1[1] + c * n2[1], n0[2] + c * n1[2] + c * n2[2]],
+      [n1[0] + c * n0[0] + c * n2[0], n1[1] + c * n0[1] + c * n2[1], n1[2] + c * n0[2] + c * n2[2]],
+      [n2[0] + c * n0[0] + c * n1[0], n2[1] + c * n0[1] + c * n1[1], n2[2] + c * n0[2] + c * n1[2]]
+    ];
+    const points = vertices3d.map((vertex) => projectPoint(orientation, vertex));
+    const depth = points.reduce((sum, point) => sum + point.depth, 0) / points.length;
+    facets.push({
+      kind: "corner",
+      id: `corner:${corner.vertex}`,
+      corner: { ...corner, direction: normal },
+      title: corner.title,
+      direction: normal,
+      nz: normalProjected[2],
+      points,
+      depth
+    });
+  }
+
+  return facets.sort((a, b) => a.depth - b.depth);
+}
+
+function facetFillColor(facet, active, hovered) {
+  const baseTone = facet.kind === "face"
+    ? (facet.direction[2] > 0.5
+      ? "var(--ui-viewcube-face-top, color-mix(in oklch, var(--sidebar) 96%, var(--sidebar-foreground)))"
+      : "var(--ui-viewcube-face, color-mix(in oklch, var(--sidebar) 88%, var(--sidebar-foreground)))")
+    : facet.kind === "edge"
+      ? "var(--ui-viewcube-bevel, color-mix(in oklch, var(--sidebar) 78%, var(--sidebar-foreground)))"
+      : "var(--ui-viewcube-corner, color-mix(in oklch, var(--sidebar) 68%, var(--sidebar-foreground)))";
+
+  if (hovered) {
+    return `color-mix(in oklch, var(--primary) 26%, ${baseTone})`;
+  }
+  if (active) {
+    return `color-mix(in oklch, var(--primary) 14%, ${baseTone})`;
+  }
+  return baseTone;
+}
+
+const DRAG_THRESHOLD_PX = 3.5;
+
 function usePointerDrag(onDrag) {
   const dragRef = useRef(null);
+  const suppressNextClickRef = useRef(false);
   const onDragRef = useRef(onDrag);
   onDragRef.current = onDrag;
 
   const onPointerDown = useCallback((event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      return;
+    }
     event.stopPropagation();
+    suppressNextClickRef.current = false;
     const startX = event.clientX;
     const startY = event.clientY;
-    dragRef.current = { startX, startY, lastX: startX, lastY: startY };
-    const target = event.currentTarget;
-    const pointerId = event.pointerId;
-    target.setPointerCapture?.(pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX,
+      startY,
+      lastX: startX,
+      lastY: startY,
+      dragged: false,
+      captured: false
+    };
   }, []);
 
   const onPointerMove = useCallback((event) => {
     const drag = dragRef.current;
-    if (!drag) {
+    if (!drag || event.pointerId !== drag.pointerId) {
       return;
+    }
+    if (!drag.dragged) {
+      const totalDistance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+      if (totalDistance <= DRAG_THRESHOLD_PX) {
+        return;
+      }
+      drag.dragged = true;
+      suppressNextClickRef.current = true;
+      if (!drag.captured) {
+        event.currentTarget.setPointerCapture?.(drag.pointerId);
+        drag.captured = true;
+      }
     }
     const dx = event.clientX - drag.lastX;
     const dy = event.clientY - drag.lastY;
@@ -267,14 +427,28 @@ function usePointerDrag(onDrag) {
   }, []);
 
   const endDrag = useCallback((event) => {
-    if (!dragRef.current) {
+    const drag = dragRef.current;
+    if (!drag) {
       return;
     }
-    dragRef.current = null;
-    const pointerId = event?.pointerId;
-    if (pointerId != null) {
-      event.currentTarget?.releasePointerCapture?.(pointerId);
+    if (drag.captured) {
+      event.currentTarget?.releasePointerCapture?.(drag.pointerId);
     }
+    if (drag.dragged) {
+      setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+    }
+    dragRef.current = null;
+  }, []);
+
+  const onClickCapture = useCallback((event) => {
+    if (!suppressNextClickRef.current) {
+      return;
+    }
+    suppressNextClickRef.current = false;
+    event.preventDefault();
+    event.stopPropagation();
   }, []);
 
   return {
@@ -282,7 +456,8 @@ function usePointerDrag(onDrag) {
     onPointerMove,
     onPointerUp: endDrag,
     onPointerCancel: endDrag,
-    onPointerLeave: endDrag
+    onPointerLeave: endDrag,
+    onClickCapture
   };
 }
 
@@ -421,100 +596,33 @@ export default function ViewPlaneControl({
     );
   }
 
-  // --- Dynamic 3D ViewCube ------------------------------------------------
-  // Project the cube's 8 vertices through the live camera orientation into a
-  // 100x100 viewBox. The cube is centered high enough (y≈32) that the four
-  // navigation arrows and the home button all fit inside the box without the
-  // control overflowing the viewport corner.
-  const PROJECT_SCALE = 21;
-  const PROJECT_CENTER = { x: 50, y: 50 };
-  const projectVertex = (vertex) => {
-    const projected = projectDirection(orientation, vertex);
-    return {
-      x: PROJECT_CENTER.x + projected[0] * PROJECT_SCALE,
-      y: PROJECT_CENTER.y - projected[1] * PROJECT_SCALE,
-      depth: projected[2]
-    };
-  };
-  const projectedVertices = CUBE_VERTICES.map(projectVertex);
-
-  // Which faces are visible: face normal points toward the viewer (depth > 0).
-  const faceVisibility = {};
-  const facePolygons = CUBE_FACES.map((face) => {
-    const normal = faceDirectionForId(face.faceId);
-    const normalProjected = projectDirection(orientation, normal);
-    const visible = normalProjected[2] > 0.02;
-    faceVisibility[face.faceId] = visible;
-    // Face depth = average of its vertex depths, for painter's order.
-    const points = face.vertices.map((vertexIndex) => projectedVertices[vertexIndex]);
-    const depth = points.reduce((sum, point) => sum + point.depth, 0) / points.length;
-    return {
-      ...face,
-      label: FACE_LABEL_BY_ID[face.faceId],
-      title: FACE_TITLE_BY_ID[face.faceId],
-      direction: normal,
-      visible,
-      depth,
-      points
-    };
-  });
-
-  const visibleFaces = facePolygons
-    .filter((face) => face.visible)
-    .sort((a, b) => a.depth - b.depth); // far to near
-
-  // Edges: visible when both adjacent faces are visible.
-  const visibleEdges = CUBE_EDGES
-    .map((edge) => {
-      const visible = faceVisibility[edge.a] && faceVisibility[edge.b];
-      const [startIndex, endIndex] = edge.vertices;
-      const start = projectedVertices[startIndex];
-      const end = projectedVertices[endIndex];
-      const direction = addDirection(faceDirectionForId(edge.a), faceDirectionForId(edge.b));
-      return {
-        ...edge,
-        visible,
-        start,
-        end,
-        direction,
-        depth: (start.depth + end.depth) / 2
-      };
-    })
-    .filter((edge) => edge.visible)
-    .sort((a, b) => a.depth - b.depth);
-
-  // Corners: visible when all three adjacent faces are visible.
-  const visibleCorners = CUBE_CORNERS
-    .map((corner) => {
-      const visible = corner.faces.every((faceId) => faceVisibility[faceId]);
-      const point = projectedVertices[corner.vertex];
-      const direction = addDirection(...corner.faces.map(faceDirectionForId));
-      return {
-        ...corner,
-        visible,
-        point,
-        direction,
-        depth: point.depth
-      };
-    })
-    .filter((corner) => corner.visible)
-    .sort((a, b) => a.depth - b.depth);
-
-  const allViewElements = [
-    ...visibleFaces.map((face) => ({ id: `face:${face.faceId}`, direction: face.direction })),
-    ...visibleEdges.map((edge) => ({ id: edge.id, direction: edge.direction })),
-    ...visibleCorners.map((corner) => ({ id: `corner:${corner.vertex}`, direction: corner.direction }))
-  ];
-  const highlightedElementId = closestViewElementId(orientation, allViewElements);
+  // --- Dynamic 3D Chamfered ViewCube ---------------------------------------
+  // Project all visible faces, 45° bevel edges, and corner triangles through
+  // the live camera orientation into a 100x100 viewBox.
+  const visibleFacets = buildChamferFacets(orientation);
+  const highlightedElementId = closestViewElementId(
+    orientation,
+    visibleFacets.map((facet) => ({ id: facet.id, direction: facet.direction })),
+    VIEW_PLANE_ACTIVE_DOT_THRESHOLD
+  );
 
   const activateFace = (faceId) => {
     activateViewPlaneFace?.(faceId);
   };
   const activateEdge = (edge) => {
-    onViewCubeNavigate?.(edge.direction, ORIENTATION_FALLBACK.y);
+    onViewCubeNavigate?.(edge.direction, ORIENTATION_FALLBACK.z);
   };
   const activateCorner = (corner) => {
-    onViewCubeNavigate?.(corner.direction, ORIENTATION_FALLBACK.y);
+    onViewCubeNavigate?.(corner.direction, ORIENTATION_FALLBACK.z);
+  };
+  const activateFacet = (facet) => {
+    if (facet.kind === "face") {
+      activateFace(facet.faceId);
+    } else if (facet.kind === "edge") {
+      activateEdge({ ...facet.edge, direction: facet.direction });
+    } else {
+      activateCorner(facet.corner);
+    }
   };
 
   // Arrow navigation, matching standard CAD ViewCube:
@@ -528,19 +636,22 @@ export default function ViewPlaneControl({
     const cameraUp = [orientation.x[1], orientation.y[1], orientation.z[1]];    // camera Y in world
     const viewDirection = [orientation.x[2], orientation.y[2], orientation.z[2]]; // camera Z in world
     const worldUp = [0, 0, 1];
+    const atWorldPole = Math.abs(dotProduct(viewDirection, worldUp)) > 0.99;
+    const upSign = dotProduct(cameraUp, worldUp) >= 0 ? 1 : -1;
+    const horizontalAxis = atWorldPole
+      ? cameraUp
+      : [worldUp[0] * upSign, worldUp[1] * upSign, worldUp[2] * upSign];
 
     let axis;
     if (arrow.direction === "right") {
-      // +90° around world up: front(-Y) -> right(+X)
-      axis = worldUp;
+      axis = horizontalAxis;
     } else if (arrow.direction === "left") {
-      // -90° around world up: front(-Y) -> left(-X)
-      axis = [0, 0, -1];
+      axis = [-horizontalAxis[0], -horizontalAxis[1], -horizontalAxis[2]];
     } else if (arrow.direction === "up") {
-      // -90° around the right axis (tilt up): front(-Y) -> top(+Z)
+      // -90° around the right axis (tilt up, allowing free tumble past poles)
       axis = [-cameraRight[0], -cameraRight[1], -cameraRight[2]];
     } else {
-      // +90° around the right axis (tilt down): front(-Y) -> bottom(-Z)
+      // +90° around the right axis (tilt down, allowing free tumble past poles)
       axis = [cameraRight[0], cameraRight[1], cameraRight[2]];
     }
 
@@ -551,8 +662,12 @@ export default function ViewPlaneControl({
 
   const cubeOpacity = hovered ? VIEW_CUBE_HOVER_OPACITY : VIEW_CUBE_REST_OPACITY;
   const polygonPoints = (points) => points
-    .map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`)
+    .map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`)
     .join(" ");
+  const seamStroke = "var(--cad-scene-backdrop, var(--background))";
+  const accentFacet = visibleFacets.find((facet) => facet.id === hoveredNodeId)
+    || visibleFacets.find((facet) => facet.id === highlightedElementId)
+    || null;
 
   return (
     <div
@@ -574,7 +689,7 @@ export default function ViewPlaneControl({
         </div>
       ) : null}
       <div
-        className={`${viewPlaneSurfaceClasses} ${viewPlaneSizeClasses} cursor-grab active:cursor-grabbing`}
+        className={`${viewPlaneSurfaceClasses} ${viewPlaneSizeClasses} cursor-grab touch-none active:cursor-grabbing`}
         style={{
           ...viewPlaneSizeStyle,
           opacity: cubeOpacity,
@@ -582,35 +697,38 @@ export default function ViewPlaneControl({
         }}
         {...dragHandlers}
       >
-        <svg className="absolute inset-0 h-full w-full focus-within:outline-solid focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring/70" viewBox="0 0 100 100" role="group" aria-label={viewPlaneLabel}>
-          {/* Faces (far to near) */}
-          {visibleFaces.map((face) => {
-            const active = highlightedElementId === `face:${face.faceId}`;
-            const hoveredFace = hoveredNodeId === `face:${face.faceId}`;
-            const centroidX = face.points.reduce((sum, point) => sum + point.x, 0) / face.points.length;
-            const centroidY = face.points.reduce((sum, point) => sum + point.y, 0) / face.points.length;
+        <svg className="absolute inset-0 h-full w-full overflow-visible outline-none has-[:focus-visible]:outline-solid has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-ring/70" viewBox="0 0 100 100" role="group" aria-label={viewPlaneLabel}>
+          {/* Chamfered die facets (faces, 45° edge bevels, corner triangles), far to near */}
+          {visibleFacets.map((facet) => {
+            const active = highlightedElementId === facet.id;
+            const hoveredFacet = hoveredNodeId === facet.id;
+            const fill = facetFillColor(facet, active, hoveredFacet);
+            const textColor = active || hoveredFacet
+              ? "var(--primary)"
+              : "color-mix(in oklch, var(--sidebar-foreground) 90%, transparent)";
             return (
               <g
-                key={face.faceId}
+                key={facet.id}
                 role="button"
                 tabIndex={0}
-                aria-label={face.title}
+                aria-label={facet.title}
                 aria-current={active ? "true" : undefined}
-                className="group cursor-pointer"
-                onPointerDown={(event) => {
-                  event.stopPropagation();
+                className="group cursor-pointer outline-none focus:outline-none"
+                onPointerEnter={() => setHoveredNodeId(facet.id)}
+                onPointerMove={() => setHoveredNodeId(facet.id)}
+                onPointerLeave={() => setHoveredNodeId((current) => (current === facet.id ? "" : current))}
+                onMouseEnter={() => setHoveredNodeId(facet.id)}
+                onMouseMove={() => setHoveredNodeId(facet.id)}
+                onMouseLeave={() => setHoveredNodeId((current) => (current === facet.id ? "" : current))}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches?.(":focus-visible")) {
+                    setHoveredNodeId(facet.id);
+                  }
                 }}
-                onPointerEnter={() => setHoveredNodeId(`face:${face.faceId}`)}
-                onPointerMove={() => setHoveredNodeId(`face:${face.faceId}`)}
-                onPointerLeave={() => setHoveredNodeId((current) => (current === `face:${face.faceId}` ? "" : current))}
-                onMouseEnter={() => setHoveredNodeId(`face:${face.faceId}`)}
-                onMouseMove={() => setHoveredNodeId(`face:${face.faceId}`)}
-                onMouseLeave={() => setHoveredNodeId((current) => (current === `face:${face.faceId}` ? "" : current))}
-                onFocus={() => setHoveredNodeId(`face:${face.faceId}`)}
-                onBlur={() => setHoveredNodeId((current) => (current === `face:${face.faceId}` ? "" : current))}
+                onBlur={() => setHoveredNodeId((current) => (current === facet.id ? "" : current))}
                 onClick={(event) => {
                   event.stopPropagation();
-                  activateFace(face.faceId);
+                  activateFacet(facet);
                 }}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" && event.key !== " ") {
@@ -618,155 +736,70 @@ export default function ViewPlaneControl({
                   }
                   event.preventDefault();
                   event.stopPropagation();
-                  activateFace(face.faceId);
+                  activateFacet(facet);
                 }}
               >
                 <polygon
-                  points={polygonPoints(face.points)}
-                  fill={active || hoveredFace ? "color-mix(in oklch, var(--sidebar-foreground) 18%, transparent)" : "color-mix(in oklch, var(--sidebar-foreground) 6%, transparent)"}
-                  stroke="color-mix(in oklch, var(--sidebar-foreground) 92%, transparent)"
-                  strokeWidth={active ? 2.4 : hoveredFace ? 1.8 : 1.1}
+                  points={polygonPoints(facet.points)}
+                  fill={fill}
+                  stroke={seamStroke}
+                  strokeWidth={0.7}
                   strokeLinejoin="round"
                   style={{
-                    transition: "fill 140ms ease-out, stroke-width 140ms ease-out"
+                    transition: "fill 120ms ease-out"
                   }}
                 />
-                <text
-                  x={centroidX}
-                  y={centroidY}
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  className="select-none font-semibold"
-                  fill="var(--sidebar-foreground)"
-                  fontSize={11}
-                  stroke="none"
-                  pointerEvents="none"
-                >
-                  {face.label}
-                </text>
+                {facet.kind === "face" ? (
+                  <text
+                    x="0"
+                    y="0"
+                    transform={facet.textMatrix}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="select-none font-semibold"
+                    fill={textColor}
+                    opacity={active || hoveredFacet ? 1 : facet.nz < 0.3 ? 0.55 : 0.96}
+                    fontSize={0.5}
+                    stroke="none"
+                    pointerEvents="none"
+                    aria-hidden="true"
+                  >
+                    {facet.label}
+                  </text>
+                ) : null}
               </g>
             );
           })}
 
-          {/* Edges (visible internal folds) */}
-          {visibleEdges.map((edge) => {
-            const active = highlightedElementId === edge.id;
-            const hoveredEdge = hoveredNodeId === edge.id;
-            const hitWidth = hoveredEdge || active ? 15 : 9;
-            return (
-              <g
-                key={edge.id}
-                role="button"
-                tabIndex={0}
-                aria-label={edge.title}
-                aria-current={active ? "true" : undefined}
-                className="group cursor-pointer"
-                onPointerDown={(event) => {
-                  event.stopPropagation();
-                }}
-                onPointerEnter={() => setHoveredNodeId(edge.id)}
-                onPointerMove={() => setHoveredNodeId(edge.id)}
-                onPointerLeave={() => setHoveredNodeId((current) => (current === edge.id ? "" : current))}
-                onMouseEnter={() => setHoveredNodeId(edge.id)}
-                onMouseMove={() => setHoveredNodeId(edge.id)}
-                onMouseLeave={() => setHoveredNodeId((current) => (current === edge.id ? "" : current))}
-                onFocus={() => setHoveredNodeId(edge.id)}
-                onBlur={() => setHoveredNodeId((current) => (current === edge.id ? "" : current))}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  activateEdge(edge);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" && event.key !== " ") {
-                    return;
-                  }
-                  event.preventDefault();
-                  event.stopPropagation();
-                  activateEdge(edge);
-                }}
-              >
-                <line
-                  x1={edge.start.x}
-                  y1={edge.start.y}
-                  x2={edge.end.x}
-                  y2={edge.end.y}
-                  stroke={active || hoveredEdge ? "var(--sidebar-foreground)" : "color-mix(in oklch, var(--sidebar-foreground) 45%, transparent)"}
-                  strokeWidth={active || hoveredEdge ? hitWidth : 2}
-                  strokeLinecap="round"
-                  fill="none"
-                  style={{
-                    transition: "stroke 140ms ease-out, stroke-width 140ms ease-out"
-                  }}
-                />
-              </g>
-            );
-          })}
-
-          {/* Corners (isometric views) */}
-          {visibleCorners.map((corner) => {
-            const active = highlightedElementId === `corner:${corner.vertex}`;
-            const hoveredCorner = hoveredNodeId === `corner:${corner.vertex}`;
-            return (
-              <g
-                key={corner.vertex}
-                role="button"
-                tabIndex={0}
-                aria-label={corner.title}
-                aria-current={active ? "true" : undefined}
-                className="group cursor-pointer"
-                onPointerDown={(event) => {
-                  event.stopPropagation();
-                }}
-                onPointerEnter={() => setHoveredNodeId(`corner:${corner.vertex}`)}
-                onPointerMove={() => setHoveredNodeId(`corner:${corner.vertex}`)}
-                onPointerLeave={() => setHoveredNodeId((current) => (current === `corner:${corner.vertex}` ? "" : current))}
-                onMouseEnter={() => setHoveredNodeId(`corner:${corner.vertex}`)}
-                onMouseMove={() => setHoveredNodeId(`corner:${corner.vertex}`)}
-                onMouseLeave={() => setHoveredNodeId((current) => (current === `corner:${corner.vertex}` ? "" : current))}
-                onFocus={() => setHoveredNodeId(`corner:${corner.vertex}`)}
-                onBlur={() => setHoveredNodeId((current) => (current === `corner:${corner.vertex}` ? "" : current))}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  activateCorner(corner);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" && event.key !== " ") {
-                    return;
-                  }
-                  event.preventDefault();
-                  event.stopPropagation();
-                  activateCorner(corner);
-                }}
-              >
-                <circle
-                  cx={corner.point.x}
-                  cy={corner.point.y}
-                  r={hoveredCorner || active ? 8 : 5}
-                  fill={active || hoveredCorner ? "var(--sidebar-foreground)" : "color-mix(in oklch, var(--sidebar-foreground) 15%, transparent)"}
-                  stroke={active ? "var(--sidebar-foreground)" : "color-mix(in oklch, var(--sidebar-foreground) 55%, transparent)"}
-                  strokeWidth={active ? 1.6 : 1}
-                  style={{
-                    transition: "fill 140ms ease-out, r 140ms ease-out"
-                  }}
-                />
-              </g>
-            );
-          })}
+          {/* Crisp highlight outline rendered on top so adjacent seams never clip it */}
+          {accentFacet ? (
+            <polygon
+              points={polygonPoints(accentFacet.points)}
+              fill="none"
+              stroke="var(--primary)"
+              strokeWidth={hoveredNodeId === accentFacet.id ? 1.05 : 0.85}
+              strokeLinejoin="round"
+              pointerEvents="none"
+              aria-hidden="true"
+            />
+          ) : null}
 
           {/* Navigation arrows around the cube: rotate the camera 90° to the
               adjacent view. Left/right orbit around world-up (azimuth); up/down
               tilt the polar angle. */}
           {NAV_ARROWS.map((arrow) => {
             const hoveredArrow = hoveredNodeId === arrow.id;
+            const arrowOpacity = hoveredArrow ? 1 : hovered ? 0.8 : 0.38;
             return (
               <g
                 key={arrow.id}
                 role="button"
                 tabIndex={0}
                 aria-label={arrow.title}
-                className="group cursor-pointer"
-                onPointerDown={(event) => {
-                  event.stopPropagation();
+                className="group cursor-pointer outline-none focus:outline-none"
+                opacity={arrowOpacity}
+                style={{
+                  transition: "opacity 140ms ease-out"
                 }}
                 onPointerEnter={() => setHoveredNodeId(arrow.id)}
                 onPointerMove={() => setHoveredNodeId(arrow.id)}
@@ -774,7 +807,11 @@ export default function ViewPlaneControl({
                 onMouseEnter={() => setHoveredNodeId(arrow.id)}
                 onMouseMove={() => setHoveredNodeId(arrow.id)}
                 onMouseLeave={() => setHoveredNodeId((current) => (current === arrow.id ? "" : current))}
-                onFocus={() => setHoveredNodeId(arrow.id)}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches?.(":focus-visible")) {
+                    setHoveredNodeId(arrow.id);
+                  }
+                }}
                 onBlur={() => setHoveredNodeId((current) => (current === arrow.id ? "" : current))}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -793,17 +830,16 @@ export default function ViewPlaneControl({
                   cx={arrow.cx}
                   cy={arrow.cy}
                   r="7.5"
-                  fill={hoveredArrow ? "color-mix(in oklch, var(--sidebar-foreground) 22%, transparent)" : "color-mix(in oklch, var(--sidebar-foreground) 8%, transparent)"}
-                  stroke={hoveredArrow ? "var(--sidebar-foreground)" : "color-mix(in oklch, var(--sidebar-foreground) 45%, transparent)"}
-                  strokeWidth={hoveredArrow ? 1.5 : 1}
-                  style={{
-                    transition: "fill 140ms ease-out, stroke-width 140ms ease-out"
-                  }}
+                  fill={hoveredArrow ? "color-mix(in oklch, var(--primary) 14%, transparent)" : "transparent"}
+                  stroke="none"
                 />
                 <path
-                  d={arrow.path}
-                  fill="var(--sidebar-foreground)"
-                  stroke="none"
+                  d={arrow.chevron}
+                  fill="none"
+                  stroke={hoveredArrow ? "var(--primary)" : "var(--sidebar-foreground)"}
+                  strokeWidth={1.8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   pointerEvents="none"
                 />
               </g>

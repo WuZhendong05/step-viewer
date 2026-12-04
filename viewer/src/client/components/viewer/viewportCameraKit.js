@@ -24,7 +24,7 @@ export const DEFAULT_VIEW_PLANE_ORIENTATION = Object.freeze({
 });
 export const VIEW_PLANE_FACES = [
   { id: "z", label: "Z", title: "Jump to top view", direction: [0, 0, 1], up: [0, 1, 0] },
-  { id: "zNeg", label: "-Z", title: "Jump to bottom view", direction: [0, 0, -1], up: [0, 1, 0] },
+  { id: "zNeg", label: "-Z", title: "Jump to bottom view", direction: [0, 0, -1], up: [0, -1, 0] },
   { id: "yNeg", label: "-Y", title: "Jump to front view", direction: [0, -1, 0], up: WORLD_UP },
   { id: "y", label: "Y", title: "Jump to back view", direction: [0, 1, 0], up: WORLD_UP },
   { id: "x", label: "X", title: "Jump to right view", direction: [1, 0, 0], up: WORLD_UP },
@@ -272,6 +272,17 @@ export function applyViewRotationDelta(runtime, azimuthDelta, polarDelta) {
   return true;
 }
 
+function orthogonalizeUpVector(THREE, rawUp, direction) {
+  const up = rawUp.clone().addScaledVector(direction, -rawUp.dot(direction));
+  if (up.lengthSq() < 1e-6) {
+    up.set(0, 1, 0).addScaledVector(direction, -direction.y);
+  }
+  if (up.lengthSq() < 1e-6) {
+    up.set(1, 0, 0).addScaledVector(direction, -direction.x);
+  }
+  return up.normalize();
+}
+
 // Compute the model rotation that shows a preset view through the pinned camera.
 // A preset's `direction` (which way the old camera used to look from) becomes the
 // model axis that points toward the camera, and `up` becomes the on-screen up.
@@ -301,16 +312,9 @@ export function viewGroupQuaternionForPreset(runtime, preset) {
   const camUp = camera.up.clone().normalize();
   // Model "up" should land on the on-screen up: the camera's up projected onto
   // the plane perpendicular to the view direction.
-  const screenUp = camUp.clone().addScaledVector(viewOffset, -camUp.dot(viewOffset));
-  if (screenUp.lengthSq() < 1e-6) {
-    screenUp.set(0, 1, 0).addScaledVector(viewOffset, -viewOffset.y);
-  }
-  if (screenUp.lengthSq() < 1e-6) {
-    screenUp.set(1, 0, 0);
-  }
-  screenUp.normalize();
+  const screenUp = orthogonalizeUpVector(THREE, camUp, viewOffset);
   const dir = new THREE.Vector3(...preset.direction).normalize();
-  const up = new THREE.Vector3(...preset.up).normalize();
+  const up = orthogonalizeUpVector(THREE, new THREE.Vector3(...preset.up).normalize(), dir);
   const oldZ = new THREE.Vector3().crossVectors(dir, up).normalize();
   const newZ = new THREE.Vector3().crossVectors(viewOffset, screenUp).normalize();
   const mOld = new THREE.Matrix4().makeBasis(dir, up, oldZ);
@@ -337,17 +341,10 @@ export function viewRotationForCameraPose(THREE, position, target, up) {
     return null;
   }
   sourceDir.normalize();
-  const sourceUp = new THREE.Vector3(...up).normalize();
+  const sourceUp = orthogonalizeUpVector(THREE, new THREE.Vector3(...up).normalize(), sourceDir);
   const targetDir = new THREE.Vector3(...DEFAULT_VIEW_DIRECTION).normalize();
   const worldUp = new THREE.Vector3(...WORLD_UP).normalize();
-  const targetUp = worldUp.clone().addScaledVector(targetDir, -worldUp.dot(targetDir));
-  if (targetUp.lengthSq() < 1e-6) {
-    targetUp.set(0, 1, 0).addScaledVector(targetDir, -targetDir.y);
-  }
-  if (targetUp.lengthSq() < 1e-6) {
-    targetUp.set(1, 0, 0);
-  }
-  targetUp.normalize();
+  const targetUp = orthogonalizeUpVector(THREE, worldUp, targetDir);
   const oldZ = new THREE.Vector3().crossVectors(sourceDir, sourceUp).normalize();
   const newZ = new THREE.Vector3().crossVectors(targetDir, targetUp).normalize();
   const mOld = new THREE.Matrix4().makeBasis(sourceDir, sourceUp, oldZ);
