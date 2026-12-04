@@ -149,3 +149,16 @@ export function fileSheetSectionIdsWithOpenSection(sectionIds, renderedSectionId
 export function shouldOpenFileSheetForSelectionReveal({ isDesktop = true, source = "viewer" } = {}) {
   return isDesktop || normalizeString(source) !== "viewer";
 }
+
+export function shouldStepFileSheetDefaultOpen({
+  hasFeaturesParam = false,
+  featuresLoading = false,
+  featureTreeLength = 0,
+  hasFeatureError = false
+} = {}) {
+  return Boolean(
+    featureTreeLength > 0 ||
+    hasFeatureError ||
+    (hasFeaturesParam && featuresLoading)
+  );
+}

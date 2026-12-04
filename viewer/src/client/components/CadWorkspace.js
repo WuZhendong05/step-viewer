@@ -93,7 +93,8 @@ import {
   fileSheetSectionIdsWithOpenSection,
   normalizeFileSheetOpenSectionIds,
   renderedFileSheetSectionIds,
-  shouldOpenFileSheetForSelectionReveal
+  shouldOpenFileSheetForSelectionReveal,
+  shouldStepFileSheetDefaultOpen
 } from "@/workbench/fileSheetSections";
 import {
   entryRenderAssetFormat,
@@ -403,6 +404,12 @@ function readDirectorySessionState(viewportWidth = readViewerViewportWidth()) {
 }
 
 function readInitialFileSheetOpen() {
+  const cadParam = readCadParam();
+  const hasFeaturesParam = Boolean(readFeaturesParam());
+  const isInitialStepUrl = Boolean(readActiveTask() || /\.(step|stp)$/i.test(String(cadParam || "").trim()));
+  if (isInitialStepUrl) {
+    return hasFeaturesParam && shouldCadWorkspaceDefaultFileSettingsOpen(readViewerViewportWidth());
+  }
   const storedOpen = readDirectorySessionState().fileSheetOpen;
   return typeof storedOpen === "boolean"
     ? storedOpen
@@ -3060,11 +3067,29 @@ export default function CadWorkspace({
     [layoutViewportWidth]
   );
 
+  const manualFileSheetOpenByKeyRef = useRef(new Map());
+  const prevFileSheetKindRef = useRef(selectedFileSheetKind);
+
+  const recordManualFileSheetOpen = useCallback((key, open) => {
+    const normalizedKey = String(key || "").trim();
+    if (!normalizedKey) {
+      return;
+    }
+    manualFileSheetOpenByKeyRef.current.set(normalizedKey, Boolean(open));
+  }, []);
+
   const setTabToolsOpen = useCallback((value) => {
     setFileSheetOpenIntent((current) => (
       typeof value === "function" ? value(current) : value
     ));
   }, []);
+  const handleFileSheetOpenChange = useCallback((value) => {
+    setTabToolsOpen((current) => {
+      const nextOpen = typeof value === "function" ? value(current) : value;
+      recordManualFileSheetOpen(selectedKey, nextOpen);
+      return nextOpen;
+    });
+  }, [recordManualFileSheetOpen, selectedKey, setTabToolsOpen]);
   const directorySessionThemeSlice = useMemo(
     () => createDirectorySessionThemeSlice(themeState),
     [themeState]
@@ -3074,7 +3099,10 @@ export default function CadWorkspace({
       fileViewerOpen: sidebarOpen,
       fileViewerExpandedDirectoryIds: fileViewerDirectoryStateInitialized ? fileViewerExpandedDirectoryIdList : null,
       fileViewerWidthPx: sidebarWidth,
-      fileSheetOpen: tabToolsOpen,
+      // 仅在非 STEP 格式时将面板显隐持久化到 sessionStorage，避免污染 STEP 默认逻辑。
+      fileSheetOpen: selectedFileSheetKind && selectedFileSheetKind !== "step"
+        ? tabToolsOpen
+        : readDirectorySessionState().fileSheetOpen,
       fileSheetWidthPx: fileSheetWidthIsCustom ? tabToolsWidth : defaultFileSheetWidth,
       theme: directorySessionThemeSlice
     }, {
@@ -3087,6 +3115,7 @@ export default function CadWorkspace({
     fileViewerExpandedDirectoryIdList,
     fileSheetWidthIsCustom,
     handlePersistenceWriteError,
+    selectedFileSheetKind,
     sidebarOpen,
     sidebarWidth,
     tabToolsOpen,
@@ -3620,6 +3649,7 @@ export default function CadWorkspace({
     }
 
     if (openSheet) {
+      recordManualFileSheetOpen(selectedKey, true);
       setTabToolsOpen(true);
     }
     setFileSheetOpenSectionIds((current) => {
@@ -3638,7 +3668,9 @@ export default function CadWorkspace({
     return true;
   }, [
     effectiveFileSheetOpenSectionIds,
+    recordManualFileSheetOpen,
     renderedSelectedFileSheetSectionIds,
+    selectedKey,
     setTabToolsOpen
   ]);
 
@@ -3959,6 +3991,7 @@ export default function CadWorkspace({
   }, [fileSheetSelectionKeyForTab]);
 
   const resetActiveDirectory = useCallback(() => {
+    manualFileSheetOpenByKeyRef.current.clear();
     selectedReferenceIdsRef.current = [];
     selectedMateIdsRef.current = [];
     selectedPartIdsRef.current = [];
@@ -4606,10 +4639,12 @@ export default function CadWorkspace({
   const featuresFileParam = readFeaturesParam();
   const [featureRecognitionPayload, setFeatureRecognitionPayload] = useState(null);
   const [featureRecognitionError, setFeatureRecognitionError] = useState("");
+  const [featureRecognitionLoading, setFeatureRecognitionLoading] = useState(false);
   useEffect(() => {
     if (!selectedEntry || !featuresFileParam) {
       setFeatureRecognitionPayload(null);
       setFeatureRecognitionError("");
+      setFeatureRecognitionLoading(false);
       return;
     }
     let cancelled = false;
@@ -4617,10 +4652,12 @@ export default function CadWorkspace({
     if (bootFeatures) {
       setFeatureRecognitionPayload(bootFeatures);
       setFeatureRecognitionError("");
+      setFeatureRecognitionLoading(false);
       return () => {
         cancelled = true;
       };
     }
+    setFeatureRecognitionLoading(true);
     // Task mode: ?features= is a task-relative name; drive the asset read by ?task=.
     const activeTask = readActiveTask();
     const url = activeTask && featuresFileParam && !/^([A-Za-z]:[\\/]|\/)/.test(featuresFileParam)
@@ -4637,12 +4674,14 @@ export default function CadWorkspace({
         if (!cancelled) {
           setFeatureRecognitionPayload(payload);
           setFeatureRecognitionError("");
+          setFeatureRecognitionLoading(false);
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setFeatureRecognitionPayload(null);
           setFeatureRecognitionError(err instanceof Error ? err.message : String(err));
+          setFeatureRecognitionLoading(false);
         }
       });
     return () => {
@@ -4681,6 +4720,54 @@ export default function CadWorkspace({
     () => resolveSegmentShapeRefs(resolvedRecognitionFeatures, featureRecognitionPayload, selectedSelectorRuntime),
     [resolvedRecognitionFeatures, featureRecognitionPayload, selectedSelectorRuntime]
   );
+  const stepFileSheetDefaultOpen = useMemo(() => (
+    shouldCadWorkspaceDefaultFileSettingsOpen(layoutViewportWidth) &&
+    shouldStepFileSheetDefaultOpen({
+      hasFeaturesParam: Boolean(featuresFileParam),
+      featuresLoading: featureRecognitionLoading,
+      featureTreeLength: featureTreeWithSegmentShapes.length,
+      hasFeatureError: Boolean(featureRecognitionError)
+    })
+  ), [
+    featureRecognitionError,
+    featureRecognitionLoading,
+    featureTreeWithSegmentShapes.length,
+    featuresFileParam,
+    layoutViewportWidth
+  ]);
+  useEffect(() => {
+    const previousKind = prevFileSheetKindRef.current;
+    prevFileSheetKindRef.current = selectedFileSheetKind;
+    if (!selectedKey || !selectedFileSheetKind) {
+      return;
+    }
+    if (selectedFileSheetKind === "step") {
+      if (manualFileSheetOpenByKeyRef.current.has(selectedKey)) {
+        setTabToolsOpen(manualFileSheetOpenByKeyRef.current.get(selectedKey));
+        return;
+      }
+      setTabToolsOpen(stepFileSheetDefaultOpen);
+      return;
+    }
+    if (previousKind === "step") {
+      if (manualFileSheetOpenByKeyRef.current.has(selectedKey)) {
+        setTabToolsOpen(manualFileSheetOpenByKeyRef.current.get(selectedKey));
+        return;
+      }
+      const storedNonStepOpen = readDirectorySessionState(layoutViewportWidth).fileSheetOpen;
+      setTabToolsOpen(
+        typeof storedNonStepOpen === "boolean"
+          ? storedNonStepOpen
+          : shouldCadWorkspaceDefaultFileSettingsOpen(layoutViewportWidth)
+      );
+    }
+  }, [
+    layoutViewportWidth,
+    selectedFileSheetKind,
+    selectedKey,
+    setTabToolsOpen,
+    stepFileSheetDefaultOpen
+  ]);
   // ---------- 外部面高亮（iframe 宿主经 postMessage，协议见 workbench/externalHighlight.js）----------
   // 2026-10-16 定稿：origin 全量开放、无反向通道、无 focus；entityIds 与特征 JSON 的
   // relatedEntityIds 同义（STEP 实体号 #N）。互斥是"免费"的——外部高亮与特征树写的是
@@ -7687,6 +7774,7 @@ export default function CadWorkspace({
     // Opening the file sheet while the theme sidebar is up replaces it.
     if (themeEditing) {
       setThemeEditing(false);
+      recordManualFileSheetOpen(selectedKey, true);
       setTabToolsOpen(true);
       if (!isDesktop) {
         setSidebarOpen(false);
@@ -7695,12 +7783,13 @@ export default function CadWorkspace({
     }
     setTabToolsOpen((current) => {
       const nextOpen = !current;
+      recordManualFileSheetOpen(selectedKey, nextOpen);
       if (nextOpen && !isDesktop) {
         setSidebarOpen(false);
       }
       return nextOpen;
     });
-  }, [themeEditing, isDesktop, selectedFileSheetKind, setTabToolsOpen]);
+  }, [themeEditing, isDesktop, recordManualFileSheetOpen, selectedFileSheetKind, selectedKey, setTabToolsOpen]);
 
   const handleDownloadFileAsset = useCallback((entry, asset = "output", assetInfo = null) => {
     const fileRef = entry ? fileKey(entry) : "";
@@ -8334,7 +8423,7 @@ export default function CadWorkspace({
                 open={fileSheetOpen}
                 isDesktop={isDesktop}
                 width={activeSheetWidth || tabToolsWidth}
-                onOpenChange={setTabToolsOpen}
+                onOpenChange={handleFileSheetOpenChange}
                 onStartResize={handleStartFileSheetResize}
                 selectedEntry={selectedEntry}
                 viewerLoading={viewerLoading || assemblySidebarLoading}

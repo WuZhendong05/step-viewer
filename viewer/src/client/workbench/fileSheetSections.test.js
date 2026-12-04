@@ -5,7 +5,8 @@ import {
   defaultOpenFileSheetSectionIds,
   fileSheetSectionIdsWithOpenSection,
   renderedFileSheetSectionIds,
-  shouldOpenFileSheetForSelectionReveal
+  shouldOpenFileSheetForSelectionReveal,
+  shouldStepFileSheetDefaultOpen
 } from "./fileSheetSections.js";
 
 test("file sheet section defaults match current sheet behavior", () => {
@@ -100,4 +101,28 @@ test("viewer-origin selection reveals do not open the file sheet on mobile", () 
   assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: true, source: "viewer" }), true);
   assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: false, source: "viewer" }), false);
   assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: false, source: "tree" }), true);
+});
+
+test("STEP left panel collapses by default without a feature tree and expands when features exist", () => {
+  assert.equal(shouldStepFileSheetDefaultOpen(), false);
+  assert.equal(
+    shouldStepFileSheetDefaultOpen({ hasFeaturesParam: false, featuresLoading: false, featureTreeLength: 0, hasFeatureError: false }),
+    false
+  );
+  assert.equal(
+    shouldStepFileSheetDefaultOpen({ hasFeaturesParam: true, featuresLoading: true, featureTreeLength: 0, hasFeatureError: false }),
+    true
+  );
+  assert.equal(
+    shouldStepFileSheetDefaultOpen({ hasFeaturesParam: true, featuresLoading: false, featureTreeLength: 2, hasFeatureError: false }),
+    true
+  );
+  assert.equal(
+    shouldStepFileSheetDefaultOpen({ hasFeaturesParam: true, featuresLoading: false, featureTreeLength: 0, hasFeatureError: true }),
+    true
+  );
+  assert.equal(
+    shouldStepFileSheetDefaultOpen({ hasFeaturesParam: true, featuresLoading: false, featureTreeLength: 0, hasFeatureError: false }),
+    false
+  );
 });
