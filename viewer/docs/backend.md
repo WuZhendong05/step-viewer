@@ -67,16 +67,18 @@ install `viewer/requirements.txt` into the Python runtime used by the viewer.
 The generated cad-viewer skill runtime bundles that same installable package
 under `scripts/viewer/packages/cadgen` and does not need the repository root.
 Before binding its HTTP port, the Viewer validates that its selected Python can
-import `OCP`, `build123d`, and `cadgen.step_artifact`. Startup fails instead of
-serving a Viewer that cannot build missing artifacts. Set
+import `OCP` and `cadgen.step_artifact` (keeping `build123d` out of the STEP
+startup/hot path) and prewarms its priority worker pool in the background. Startup
+fails instead of serving a Viewer that cannot build missing artifacts. Set
 `VIEWER_CAD_PYTHON=/absolute/path/to/python` when the CAD environment is not in
 the checkout's `.venv`.
 
-Vite dev mounts this backend for:
+Vite dev mounts / the Python production server serves these `/__cad/*` routes:
 
+- `GET /__cad/bootstrap` (single-hop task startup payload: server info, catalog, artifact status, optional `assembly.json` & features)
 - `GET /__cad/server`
 - `GET /__cad/catalog`
-- `GET /__cad/asset?file=...`
+- `GET /__cad/asset?file=...` (prefers pre-compressed `.glb.gz` sidecars with `Content-Encoding: gzip`)
 - `GET /__cad/download?file=...&asset=output|source`
 - `POST /__cad/reveal?file=...&asset=output|source`
 - `POST /__cad/step-artifact`

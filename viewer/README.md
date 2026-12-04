@@ -118,9 +118,14 @@ itself is a loopback-bound, unauthenticated local viewer; this API is the safe
 surface to expose (API key required) without touching `/__cad/*`.
 
 Task model is asynchronous: upload returns a `jobId`, then poll for `landed`.
-A landed job's `result.viewerUrl` opens the task in the viewer (port 3245); GLB
-artifacts are generated lazily on first open, so `landed` means "files on disk +
-URL openable". Landed files live under the shared `uploads/<jobId>/`.
+A landed job's `result.viewerUrl` opens the task in the viewer (port 3245); with
+default prewarming enabled (`api_server.py` + `cadgen` inline `stepEntityId` &
+`.glb.gz` + SHA256 hardlink dedup cache), GLB artifacts are usually ready before
+first open, falling back to lazy build otherwise. Task startup fetches
+`GET /__cad/bootstrap` in a single round-trip, streams pre-compressed `.glb.gz`,
+uses a dependency-free binary STEP GLB parser (`tryBuildFastStepGlbMeshData`)
+with automatic Three.js fallback, and lazy-loads non-STEP sheets. Landed files
+live under the shared `uploads/<jobId>/`.
 
 Start it alongside the viewer:
 
@@ -172,6 +177,12 @@ Important environment variables:
 - `VIEWER_CAD_PYTHON`: optional Python executable for local STEP/DXF artifact regeneration.
 - `VIEWER_CAD_PYTHONPATH` / `CAD_PYTHONPATH`: optional Python source path for
   the `cadgen` package.
+- `VIEWER_CAD_WORKERS`: warm OCP worker count (default `1`).
+- `VIEWER_PREWARM_WORKERS`: concurrent upload prewarm workers (default `2`).
+- `VIEWER_STEP_DEDUP_CACHE`: enable SHA256 hardlink dedup cache under `_cache/` (`1` by default).
+- `VIEWER_GLB_CACHE_MAX_GB` / `VIEWER_GLB_CACHE_MAX_DAYS`: optional automatic cache pruning limits.
+- `CADGEN_GLB_GZIP_LEVEL`: `.glb.gz` compression level (default `3`, `0` disables).
+- `VIEWER_TIMING_LOG`: set to `1` to log per-stage timing breakdown.
 
 `VIEWER_LOCAL_ROOT_DIR` and `VIEWER_LOCAL_WORKSPACE_ROOT` are removed for local
 filesystem viewing. Setting either variable is a hard startup error; the URL's

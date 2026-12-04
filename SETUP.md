@@ -7,7 +7,7 @@
 | 依赖 | 版本 | 用途 |
 |---|---|---|
 | Git | 任意 | 克隆仓库 |
-| Node.js | ≥ 18 | 前端构建/开发（Vite） |
+| Node.js | ≥ 20.19（或 ≥ 22.12，推荐 22.22.2） | 前端构建/开发（Vite 7） |
 | conda 或 Python 3.11 | 3.11 推荐 | CAD Python 环境 |
 | Chrome（可选） | 任意 | 仅 `verify_upload.mjs` 无头验证用 |
 
@@ -52,10 +52,10 @@ pip install build123d
 pip install -r viewer/requirements.txt    # cadgen==0.4.4
 ```
 
-**验证**（三条 import 都必须通过，无 ModuleNotFoundError）：
+**验证**（查看器启动依赖 `OCP` 与 `cadgen.step_artifact`；若需用 `build123d` 运行部分脚本/测试，建议同时验证）：
 
 ```bash
-python -c "import OCP; import build123d; import cadgen.step_artifact; print('CAD 环境 OK')"
+python -c "import OCP, cadgen.step_artifact; print('CAD 环境 OK')"
 ```
 
 > 常见坑：
@@ -73,8 +73,16 @@ python -c "import OCP; import build123d; import cadgen.step_artifact; print('CAD
 | `VIEWER_API_KEY` | 上传 API 的密钥（业务系统请求头 `Authorization: Bearer <KEY>`）|
 | `VIEWER_API_KEY_FILE` | 或从文件读密钥（第一行）|
 | `VIEWER_UPLOAD_ROOT` | 上传根目录（默认 `<项目根>\uploads`；**查看器与 API 必须指向同一目录**）|
-| `VIEWER_PYTHONOCC_PYTHON` | 含 **pythonocc（`OCC` 命名空间）** 的 Python 路径。**启用特征面高亮的必要条件**——不配则 GLB 里没有 `stepEntityId` 列，点特征不高亮且无报错。注意 `OCP`（扁平 `OCP.*`）不等于 `OCC`，不能替代，见第 9 节 |
-| `VIEWER_BASE` | 测试脚本 `test_link.py`/`test_open.py` 的服务地址（默认 `http://127.0.0.1:3245`）|
+| `VIEWER_CAD_WORKERS` | OCP 常驻工作进程数（默认 `1`；8C/16G 建议设为 `4`）|
+| `VIEWER_PREWARM_WORKERS` | 上传 API 并发预热线程数（默认 `2`；建议与 `VIEWER_CAD_WORKERS` 匹配）|
+| `VIEWER_STEP_DEDUP_CACHE` | 跨任务 SHA256 硬链接去重缓存开关（默认 `1`；设为 `0` 关闭）|
+| `VIEWER_GLB_CACHE_MAX_GB` / `VIEWER_GLB_CACHE_MAX_DAYS` | 可选：上传服务定时按 LRU/天数安全清理可再生 GLB 缓存 |
+| `VIEWER_TIMING_LOG` | 设为 `1` 输出 worker/预热/传输各阶段耗时日志 |
+| `CADGEN_GLB_GZIP_LEVEL` | `.glb.gz` 预压缩级别（默认 `3`；`0` 关闭）|
+| `CADGEN_MESH_PARALLEL` | `cadgen` 面网格化并行开关（在独立 CLI/子进程中自动启用）|
+| `VIEWER_PYTHONOCC_PYTHON` | 可选（仅兜底用）：含 `OCC` 命名空间的 pythonocc 路径。目前 `cadgen` 默认在构建期用纯 OCP **内联注入** `stepEntityId`，仅当读取历史缺失该列的旧 GLB 时才需要兜底脚本 |
+| `VIEWER_NSSM` | 可选：`tools/healthcheck.py` 在 `--carrier service` 模式下的 `nssm.exe` 路径 |
+| `VIEWER_BASE` | 测试脚本的查看器地址（默认 `http://127.0.0.1:3245`）|
 
 ## 6. 启动三件套
 
@@ -89,7 +97,7 @@ set PYTHONPATH=%CD%
 ```
 
 - 绑 `0.0.0.0` 可同时被本机与局域网访问；只本机用可 `--host 127.0.0.1`。
-- 首次启动会做 CAD 环境自检（import OCP/build123d/cadgen），失败会报错退出并提示。
+- 首次启动会做 CAD 环境自检（`import OCP` 与 `import cadgen.step_artifact`，跳过 `build123d` 冷导入以加速启动），失败会报错退出并提示；启动后会后台预热工作进程池。
 
 ### 6.2 上传 API（8420）
 
@@ -147,7 +155,7 @@ curl -H "Authorization: Bearer <API_KEY>" http://<本机IP>:8420/api/v1/jobs/<jo
 
 | 现象 | 原因与处理 |
 |---|---|
-| **点特征不高亮，且没有任何报错** | GLB 缺 `stepEntityId` 列。查看器构建完 GLB 后会调 `tools/step_feature_augment.py` 注入该列，但它要求 env `VIEWER_PYTHONOCC_PYTHON` 指向**带 `OCC` 命名空间**的 pythonocc 环境；没配就**静默跳过**。诊断与补救见下方「特征高亮排障」 |
+| **点特征不高亮，且没有任何报错** | 1) 检查特征 JSON 中的 `relatedEntityIds` 是否与当前 STEP 文件匹配；2) 若为历史旧版无 `stepEntityId` 列的 GLB，可配 `VIEWER_PYTHONOCC_PYTHON` 触发 `tools/step_feature_augment.py` 兜底补注或删除 `__cadgen__` 触发新版纯 OCP 重建。诊断见下方「特征高亮排障」 |
 | 查看器启动报 `ModuleNotFoundError: No module named 'OCP'` | 用的 Python 不是第 4 节的 CAD 环境；改用 `<CAD_PYTHON>` 启动 |
 | 打开模型报 `Render artifact build failed` | 同上——GLB 构建需要 OCP |
 | `npm start` 报 `Port 3245 is already in use` | Windows 下启动器对 `0.0.0.0`/本机 IP 的端口探测会误判；改用 `python -m server_py.server --host 0.0.0.0 --port 3245` 直启 |
@@ -165,30 +173,16 @@ curl -H "Authorization: Bearer <API_KEY>" http://<本机IP>:8420/api/v1/jobs/<jo
       --(GLB 的 STEP_topology face 表里的 stepEntityId 列)--> 组件面 id --> 高亮
 ```
 
-`stepEntityId` 列由 `tools/step_feature_augment.py` 在 GLB 构建之后注入，
-`server_py/backend.py::maybe_inject_step_entity_ids()` 调用它，触发条件有三个，
-**任一不满足就静默跳过**：
+`stepEntityId` 列当前由 `cadgen` 在构建 GLB 时通过纯 OCP 映射通道（`cadgen/_internal/step_entity_ids.py`）**直接内联注入**（`CADGEN_INLINE_ENTITY_IDS=1` 默认开启），无需外部 `pythonocc` 进程即可完成 100% 面级实体编号关联。
 
-1. STEP 旁边存在特征识别 sidecar（`<stem>.特征识别.json`）；
-2. env `VIEWER_PYTHONOCC_PYTHON` 指向的 Python 文件存在；
-3. `tools/step_feature_augment.py` 存在。
+仅当加载到缺少 `stepEntityId` 列的**历史旧包**时，`server_py/backend.py::maybe_inject_step_entity_ids()` 才会回退调用 `tools/step_feature_augment.py`（需存在 `<stem>.特征识别.json` 且配置了 `VIEWER_PYTHONOCC_PYTHON`）。
 
-诊断：
+诊断与缓存清理：
 
 ```bash
-# 看某个任务的 GLB 有没有 stepEntityId 列、以及特征 id 能不能命中
-python tools/verify_feature_mapping.py uploads/<jobId>
+# 使用 OCP 校验指定目录下 STEP 构建产物是否含 stepEntityId 列及覆盖率
+<CAD_PYTHON> tools/verify_inline_entity_ids.py check uploads/<jobId>
+
+# 安全清理过期/超限的可再生 GLB 缓存（保留 .step/.stp、job.json 与特征 JSON）
+<CAD_PYTHON> tools/prune_cache.py --max-gb 100 --max-days 30 --dry-run
 ```
-
-补救（给历史 GLB 补注，无需重建）：
-
-```bash
-python tools/backfill_step_entity_ids.py --python D:\Anaconda\envs\gccad310\python.exe --root uploads
-```
-
-> **坑：`OCP` ≠ `OCC`。** `step_feature_augment.py` 需要 `OCC.Core.*`（pythonocc-core
-> 7.7.x，SWIG 绑定）。新版 `OCP` wheel（扁平 `OCP.*`）虽然同名 API 都在，但
-> `StepModel.IdentLabel()` / `Number()` 恒返回 **0**，实体 id 提取不到——会注入一列全 0、
-> 退出码还是 0，比直接失败更难排查。脚本已加守卫：提取不到实体 id 时以退出码 2 失败并回滚。
-> 所以 `VIEWER_PYTHONOCC_PYTHON` 必须指向 OCC 环境（本机 `D:\Anaconda\envs\gccad310\python.exe`），
-> **不能**填 OCP 环境。

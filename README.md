@@ -4,10 +4,10 @@
 
 ## 功能特性
 
-- **模型查看**：在浏览器中打开 STEP/STL/3MF/DXF/URDF/SRDF/SDF 文件（Three.js 渲染）。
+- **模型查看**：在浏览器中打开 STEP/STL/3MF/DXF/URDF/SRDF/SDF 文件（Three.js 渲染）；对 STEP 模型启用零依赖二进制 GLB 快速解析、单次拉取复用拓扑，非 STEP 格式（DXF / URDF / SRDF / SDF / STL / 3MF / Implicit CAD）通过 `React.lazy` 与动态 `import()` 按需懒加载。
 - **加工特征高亮**：加载 `特征识别 JSON`（报价版），按 `relatedEntityIds` 关联到 GLB 拓扑面并高亮。
-- **GLB 惰性生成**：STEP 首次打开时由 `cadgen`（OCP/OpenCascade）后台构建 GLB 并缓存。
-- **后台预热（默认开启）**：上传 API 落盘后立即在后台触发 GLB 构建 + 特征面 `stepEntityId` 注入，用户首次打开 URL 即秒开（预热失败自动回退懒加载）。可 `--no-prewarm` 关闭。
+- **纯 OCP 构建与内联实体注入**：STEP 由 `cadgen`（纯 OCP 通道，跳过 `build123d` 冷导入）构建 GLB 并在生成阶段直接内联注入 `stepEntityId` 与 `.glb.gz` 预压缩侧车（4.7×–5.7× 体积压缩）；`tools/step_feature_augment.py` 保留作为历史无列 GLB 的兜底兼容。
+- **后台预热与优先级调度（默认开启）**：上传 API 同步落盘并触发 `heapq` 优先级工作池预热（交互请求优先于后台预热），配合跨任务 SHA256 硬链接去重缓存（`_cache/`），重复上传秒级复用；用户打开 URL 时通过单跳 `GET /__cad/bootstrap` 与 `gzip`/`immutable` 协商实现首帧秒开。可 `--no-prewarm` 关闭预热。
 - **对外上传 API**（`server_py/api_server.py`，端口 8420）：鉴权、multipart 上传（`step` 文件 + `features` 文本）、异步任务、返回 **task 形态**（不含绝对路径）的 `viewerUrl`。
 - **双 URL 形态**：
   - *path 模式*（本地/可信浏览）：`http://<host>:3245/D:/...?file=...`
@@ -35,7 +35,7 @@
 | 目录 | 内容 | 是否入库 |
 |---|---|---|
 | `viewer/` | 应用：前端 `src/`、后端 `server_py/`、构建 `dist/`、测试、`packages/cadgen` | ✅ 源码入库 |
-| `tools/` | `step_feature_augment.py`（GLB 注入 stepEntityId）、`bench_step2glb.py` | ✅ 入库 |
+| `tools/` | `prune_cache.py`（GLB 缓存安全清理）、`simulate_concurrent_upload.py`（并发压测）、`verify_inline_entity_ids.py`（实体 ID 回归校验）、`step_feature_augment.py`（兼容兜底）、`deploy/`（ECS 一键部署） | ✅ 入库 |
 | `samples/` | 示例 STEP 与特征识别结果（真实零件数据） | ❌ 不入库（本地） |
 | `step/` | 批量零件 STEP（真实零件） | ❌ 不入库（本地） |
 | `uploads/` | 运行时上传数据 | ❌ 不入库（本地） |
@@ -116,8 +116,26 @@ npm run serve:api    # 上传 API 直启（需 VIEWER_API_KEY）
 Python 后端测试：
 
 ```powershell
-set PYTHONPATH=<项目根>\viewer\packages\cadgen\src
-python -m pytest viewer\server_py\tests
+set PYTHONPATH=viewer;viewer\packages\cadgen\src
+python -m unittest viewer/server_py/tests/test_api_server.py viewer/server_py/tests/test_worker.py viewer/server_py/tests/test_export.py viewer/server_py/tests/test_task_resolve.py viewer/server_py/tests/test_step_sidecar.py viewer/server_py/tests/test_server_startup.py viewer/server_py/tests/test_perf_governance.py -v
+```
+
+> Node 24+ 下可直接对 `viewer/src` 与 `viewer/scripts` 下的 `*.test.js` / `*.test.mjs` 运行 `node --test`；`npm run test` 调用的 `viewer/scripts/run-tests.mjs` 兼容旧版 Node 模块参数。
+
+## ECS 部署与缓存治理
+
+- **阿里云 ECS 一键部署 / 增量更新**（Ubuntu 20.04/22.04/24.04 x86_64）：参见 [tools/deploy/deploy-from-codeload.sh](tools/deploy/deploy-from-codeload.sh)（要求仓库可访问，保留 `uploads/` / `logs/` / `secrets/`）：
+
+```bash
+# 已有环境增量更新 + 端到端自检
+sudo bash /opt/step-viewer/tools/deploy/deploy-from-codeload.sh --skip-deps --selftest
+```
+
+- **GLB 缓存安全清理**（仅清理可再生的 `__cadgen__` 与 `_cache` 目录，绝不删除 `.step`/`.stp`、`job.json` 或 `*特征*.json`）：
+
+```bash
+python tools/prune_cache.py --max-gb 100 --max-days 30 --dry-run
+python tools/prune_cache.py --max-gb 100 --max-days 30
 ```
 
 ## 接口文档索引
