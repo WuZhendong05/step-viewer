@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger
 } from "../ui/dropdown-menu";
 import AssemblyContextMenuItems from "./AssemblyContextMenuItems";
+import MeasurementPanel from "./MeasurementPanel";
 import { cn } from "@/ui/utils";
 import { RENDER_FORMAT } from "@/workbench/constants";
 import {
@@ -333,6 +334,32 @@ export default function CadRenderPane({
   handleStepModuleTransformDetectedChange,
   selectionCount,
   panToolActive = false,
+  measureToolActive = false,
+  measurementSnapMode = "auto",
+  measurementDistanceMode = "min",
+  measurementShowComponents = true,
+  measurementUnit = "mm",
+  measurementDecimals = 2,
+  measurementFrame = "world",
+  alignmentAvailable = false,
+  measurements = EMPTY_LIST,
+  activeMeasurementId = "",
+  pendingMeasurementTarget = null,
+  pendingMeasurement = null,
+  measurementPreviewResult = null,
+  onMeasurementHoverSnapChange,
+  onMeasurementPickTarget,
+  onMeasurementClickEmpty,
+  onSelectMeasurement,
+  onMeasurementDistanceModeChange,
+  onMeasurementShowComponentsChange,
+  onMeasurementFrameChange,
+  onPinPendingMeasurement,
+  onCancelPendingMeasurement,
+  onToggleMeasurementVisible,
+  onDeleteMeasurement,
+  onClearAllMeasurements,
+  onExitMeasureMode,
   handleScreenshotCopy,
   urdfPosePicker = null
 }) {
@@ -520,6 +547,7 @@ export default function CadRenderPane({
           ? VIEWER_PICK_MODE.NONE
           : viewerPickModeForRenderPane({
             panToolActive,
+            measureToolActive,
             topologySelectionPending,
             topologySelectionUnavailable,
             topologySelectionDeferred,
@@ -565,6 +593,19 @@ export default function CadRenderPane({
         onViewerAlertChange={handleViewerAlertChange}
         onStepModuleTransformDetectedChange={handleStepModuleTransformDetectedChange}
         urdfPosePicker={urdfPosePicker}
+        measureEnabled={measureToolActive}
+        measurementSnapMode={measurementSnapMode}
+        measurementUnit={measurementUnit}
+        measurementDecimals={measurementDecimals}
+        measurementShowComponents={measurementShowComponents}
+        measurements={measurements}
+        activeMeasurementId={activeMeasurementId}
+        pendingMeasurementTarget={pendingMeasurementTarget}
+        measurementPreviewResult={measurementPreviewResult}
+        onMeasurementHoverSnapChange={onMeasurementHoverSnapChange}
+        onMeasurementPickTarget={onMeasurementPickTarget}
+        onMeasurementClickEmpty={onMeasurementClickEmpty}
+        onSelectMeasurement={onSelectMeasurement}
       />
       {!previewMode ? (
         <ViewerContextMenu
@@ -726,6 +767,28 @@ export default function CadRenderPane({
           </Button>
         </div>
       ) : null}
+      <MeasurementPanel
+        open={!previewMode && measureToolActive}
+        measurements={measurements}
+        activeMeasurementId={activeMeasurementId}
+        pendingMeasurement={pendingMeasurement}
+        unit={measurementUnit}
+        decimals={measurementDecimals}
+        distanceMode={measurementDistanceMode}
+        showComponentLines={measurementShowComponents}
+        coordinateFrame={measurementFrame}
+        alignmentAvailable={alignmentAvailable}
+        onDistanceModeChange={onMeasurementDistanceModeChange}
+        onShowComponentLinesChange={onMeasurementShowComponentsChange}
+        onCoordinateFrameChange={onMeasurementFrameChange}
+        onPinPending={onPinPendingMeasurement}
+        onCancelPending={onCancelPendingMeasurement}
+        onSelectMeasurement={onSelectMeasurement}
+        onToggleMeasurementVisible={onToggleMeasurementVisible}
+        onDeleteMeasurement={onDeleteMeasurement}
+        onClearAll={onClearAllMeasurements}
+        onClose={onExitMeasureMode}
+      />
     </div>
   );
 }

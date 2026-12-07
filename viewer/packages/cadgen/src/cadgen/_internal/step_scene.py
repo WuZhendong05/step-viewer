@@ -158,12 +158,11 @@ def _enum_name_from_text(text: str, prefix: str) -> str:
     return name.lower()
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=512, typed=True)
 def _enum_name(value: Any, prefix: str) -> str:
-    # The OCCT enum domain (GeomAbs_*) is tiny and fixed, but this is called per face/edge
-    # during topology extraction (~74k times for tom). Memoizing avoids re-running the slow
-    # ``str(value)`` enum repr on every call; the cached ``_enum_name_from_text`` only helped
-    # once the string already existed.
+    # OCCT pybind11 enums from distinct enum classes compare equal and share hashes
+    # (e.g. GeomAbs_Plane == GeomAbs_Line == 0, GeomAbs_Cylinder == GeomAbs_Circle == 1).
+    # ``typed=True`` separates cache keys by enum class so surface types never poison curve types.
     return _enum_name_from_text(str(value), prefix)
 
 
@@ -342,7 +341,7 @@ def _transform_bbox(box: dict[str, Any], transform: tuple[float, ...]) -> dict[s
 
 
 def _transform_param_dict(params: dict[str, Any], transform: tuple[float, ...], digits: int | None) -> dict[str, Any]:
-    point_keys = {"origin", "center", "location"}
+    point_keys = {"origin", "center", "location", "startPoint", "endPoint", "midPoint", "apex"}
     vector_keys = {"axis", "direction", "normal"}
     transformed: dict[str, Any] = {}
     for key, value in params.items():
@@ -440,7 +439,111 @@ def _curve_params(adaptor: BRepAdaptor_Curve, digits: int | None) -> dict[str, A
         params["degree"] = int(adaptor.Degree())
         params["periodic"] = bool(adaptor.IsPeriodic())
         params["rational"] = bool(adaptor.IsRational())
+    try:
+        first = float(adaptor.FirstParameter())
+        last = float(adaptor.LastParameter())
+        if math.isfinite(first) and math.isfinite(last) and abs(last - first) < 1e9:
+            params["startPoint"] = _round_point(_point_from_occ(adaptor.Value(first)), digits)
+            params["endPoint"] = _round_point(_point_from_occ(adaptor.Value(last)), digits)
+            params["midPoint"] = _round_point(_point_from_occ(adaptor.Value((first + last) * 0.5)), digits)
+            if curve_type == "circle":
+                span_rad = abs(last - first)
+                params["arcAngleDeg"] = _round_value(math.degrees(span_rad), digits)
+                params["isFullCircle"] = bool(span_rad >= (2.0 * math.pi) - 1e-4)
+    except Exception:
+        pass
     return params
+
+
+def _exact_face_area(face: Any, surface_type: str, fallback_area: float) -> float:
+    # 对包含圆孔/圆弧边界的平面同样使用 BRepGProp 解析面积，避免三角化弦高误差。
+    try:
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        mass = float(props.Mass())
+        if math.isfinite(mass) and mass > 0.0:
+            return mass
+    except Exception:
+        pass
+    return fallback_area
+
+
+def _exact_edge_length(
+    edge: Any,
+    curve_type: str,
+    params: dict[str, Any],
+    fallback_length: float,
+    *,
+    degenerated: bool = False,
+) -> float:
+    if degenerated:
+        return 0.0
+    if curve_type == "line":
+        start = params.get("startPoint")
+        end = params.get("endPoint")
+        if isinstance(start, list) and isinstance(end, list) and len(start) == 3 and len(end) == 3:
+            exact = _distance(start, end)
+            if math.isfinite(exact) and exact > 0.0:
+                return exact
+    if curve_type == "circle":
+        radius = params.get("radius")
+        arc_deg = params.get("arcAngleDeg")
+        if isinstance(radius, (int, float)) and isinstance(arc_deg, (int, float)):
+            exact = float(radius) * math.radians(float(arc_deg))
+            if math.isfinite(exact) and exact > 0.0:
+                return exact
+    try:
+        props = GProp_GProps()
+        BRepGProp.LinearProperties_s(edge, props)
+        mass = float(props.Mass())
+        if math.isfinite(mass) and mass > 0.0:
+            return mass
+    except Exception:
+        pass
+    return fallback_length
+
+
+def _cylinder_axial_extents(
+    origin: list[float],
+    axis: list[float],
+    nodes: list[list[float]],
+    bbox: dict[str, Any],
+    digits: int | None,
+) -> tuple[float, float, bool] | None:
+    unit_axis = _normalize(axis)
+    if unit_axis is None:
+        return None
+    from_nodes = bool(nodes)
+    sample_points = nodes
+    if not sample_points and isinstance(bbox, dict):
+        bmin = bbox.get("min")
+        bmax = bbox.get("max")
+        if isinstance(bmin, list) and isinstance(bmax, list) and len(bmin) == 3 and len(bmax) == 3:
+            sample_points = [
+                [bmin[0], bmin[1], bmin[2]],
+                [bmin[0], bmin[1], bmax[2]],
+                [bmin[0], bmax[1], bmin[2]],
+                [bmin[0], bmax[1], bmax[2]],
+                [bmax[0], bmin[1], bmin[2]],
+                [bmax[0], bmin[1], bmax[2]],
+                [bmax[0], bmax[1], bmin[2]],
+                [bmax[0], bmax[1], bmax[2]],
+            ]
+    if not sample_points:
+        return None
+    ax, ay, az = unit_axis
+    ox, oy, oz = origin[0], origin[1], origin[2]
+    min_t = math.inf
+    max_t = -math.inf
+    for pt in sample_points:
+        t = ((pt[0] - ox) * ax) + ((pt[1] - oy) * ay) + ((pt[2] - oz) * az)
+        if t < min_t:
+            min_t = t
+        if t > max_t:
+            max_t = t
+    if not (math.isfinite(min_t) and math.isfinite(max_t)):
+        return None
+    return (_round_value(min_t, digits), _round_value(max_t, digits), from_nodes)
 
 
 def _surface_params(adaptor: BRepAdaptor_Surface, digits: int | None) -> dict[str, Any]:
@@ -455,11 +558,37 @@ def _surface_params(adaptor: BRepAdaptor_Surface, digits: int | None) -> dict[st
         params["origin"] = _round_point(_point_from_occ(cylinder.Location()), digits)
         params["axis"] = _round_point(_point_from_occ(cylinder.Axis().Direction()), digits)
         params["radius"] = _round_value(cylinder.Radius(), digits)
+        try:
+            u_first = float(adaptor.FirstUParameter())
+            u_last = float(adaptor.LastUParameter())
+            v_first = float(adaptor.FirstVParameter())
+            v_last = float(adaptor.LastVParameter())
+            if math.isfinite(u_first) and math.isfinite(u_last) and abs(u_last - u_first) < 1e9:
+                span_rad = abs(u_last - u_first)
+                v_mid = (
+                    (v_first + v_last) * 0.5
+                    if (math.isfinite(v_first) and math.isfinite(v_last) and abs(v_last - v_first) < 1e9)
+                    else 0.0
+                )
+                params["startPoint"] = _round_point(_point_from_occ(adaptor.Value(u_first, v_mid)), digits)
+                params["midPoint"] = _round_point(_point_from_occ(adaptor.Value((u_first + u_last) * 0.5, v_mid)), digits)
+                params["endPoint"] = _round_point(_point_from_occ(adaptor.Value(u_last, v_mid)), digits)
+                params["arcAngleDeg"] = _round_value(math.degrees(span_rad), digits)
+                params["isFullCircle"] = bool(span_rad >= (2.0 * math.pi) - 1e-4)
+        except Exception:
+            pass
     elif surface_type == "cone":
         cone = adaptor.Cone()
         params["origin"] = _round_point(_point_from_occ(cone.Location()), digits)
         params["axis"] = _round_point(_point_from_occ(cone.Axis().Direction()), digits)
-        params["semiAngleRad"] = _round_value(cone.SemiAngle(), digits)
+        semi_angle = float(cone.SemiAngle())
+        params["semiAngleRad"] = _round_value(semi_angle, digits)
+        params["refRadius"] = _round_value(cone.RefRadius(), digits)
+        if abs(semi_angle) > 1e-9:
+            try:
+                params["apex"] = _round_point(_point_from_occ(cone.Apex()), digits)
+            except Exception:
+                pass
     elif surface_type == "sphere":
         sphere = adaptor.Sphere()
         params["center"] = _round_point(_point_from_occ(sphere.Location()), digits)
@@ -474,6 +603,346 @@ def _surface_params(adaptor: BRepAdaptor_Surface, digits: int | None) -> dict[st
         params["uClosed"] = bool(adaptor.IsUPeriodic())
         params["vClosed"] = bool(adaptor.IsVPeriodic())
     return params
+
+
+def _radial_basis_for_axis(axis: list[float]) -> tuple[list[float], list[float]] | None:
+    unit_axis = _normalize(axis)
+    if unit_axis is None:
+        return None
+    cand = [0.0, 0.0, 1.0] if abs(unit_axis[2]) < 0.9 else [1.0, 0.0, 0.0]
+    u_raw = [
+        (unit_axis[1] * cand[2]) - (unit_axis[2] * cand[1]),
+        (unit_axis[2] * cand[0]) - (unit_axis[0] * cand[2]),
+        (unit_axis[0] * cand[1]) - (unit_axis[1] * cand[0]),
+    ]
+    u_axis = _normalize(u_raw)
+    if u_axis is None:
+        return None
+    v_raw = [
+        (unit_axis[1] * u_axis[2]) - (unit_axis[2] * u_axis[1]),
+        (unit_axis[2] * u_axis[0]) - (unit_axis[0] * u_axis[2]),
+        (unit_axis[0] * u_axis[1]) - (unit_axis[1] * u_axis[0]),
+    ]
+    v_axis = _normalize(v_raw)
+    if v_axis is None:
+        return None
+    return u_axis, v_axis
+
+
+def _arc_interval_in_basis(
+    origin: list[float],
+    u_axis: list[float],
+    v_axis: list[float],
+    start_pt: list[float] | None,
+    mid_pt: list[float] | None,
+    end_pt: list[float] | None,
+    arc_angle_deg: float | None,
+    radius: float,
+) -> tuple[float, float] | None:
+    if not (isinstance(start_pt, list) and isinstance(end_pt, list) and len(start_pt) == 3 and len(end_pt) == 3):
+        return None
+    min_r = max(radius * 1e-4, 1e-6)
+
+    def _angle_of(pt: list[float]) -> float | None:
+        rx, ry, rz = pt[0] - origin[0], pt[1] - origin[1], pt[2] - origin[2]
+        px = (rx * u_axis[0]) + (ry * u_axis[1]) + (rz * u_axis[2])
+        py = (rx * v_axis[0]) + (ry * v_axis[1]) + (rz * v_axis[2])
+        if math.hypot(px, py) <= min_r:
+            return None
+        ang = math.atan2(py, px)
+        return ang if ang >= 0.0 else ang + (2.0 * math.pi)
+
+    a_start = _angle_of(start_pt)
+    a_end = _angle_of(end_pt)
+    if a_start is None or a_end is None:
+        return None
+    two_pi = 2.0 * math.pi
+    ccw = (a_end - a_start) % two_pi
+    start_rad = a_start
+    span_rad = ccw
+    a_mid = _angle_of(mid_pt) if isinstance(mid_pt, list) and len(mid_pt) == 3 else None
+    if a_mid is not None:
+        if ((a_mid - a_start) % two_pi) > ccw + 1e-3:
+            start_rad = a_end
+            span_rad = two_pi - ccw
+    elif isinstance(arc_angle_deg, (int, float)) and math.isfinite(float(arc_angle_deg)):
+        target_rad = math.radians(float(arc_angle_deg))
+        if abs((two_pi - ccw) - target_rad) < abs(ccw - target_rad):
+            start_rad = a_end
+            span_rad = two_pi - ccw
+    if span_rad <= 1e-4:
+        return None
+    return start_rad, span_rad
+
+
+def _intervals_cover_full_circle(intervals: list[tuple[float, float]], tol_rad: float = 0.01) -> bool:
+    if not intervals:
+        return False
+    two_pi = 2.0 * math.pi
+    pieces: list[tuple[float, float]] = []
+    for start_rad, span_rad in intervals:
+        if span_rad >= two_pi - tol_rad:
+            return True
+        s = start_rad % two_pi
+        e = s + span_rad
+        if e <= two_pi:
+            pieces.append((s, e))
+        else:
+            pieces.append((s, two_pi))
+            pieces.append((0.0, e - two_pi))
+    pieces.sort(key=lambda item: item[0])
+    merged_lo, merged_hi = pieces[0]
+    if merged_lo > tol_rad:
+        return False
+    for lo, hi in pieces[1:]:
+        if lo > merged_hi + tol_rad:
+            return False
+        if hi > merged_hi:
+            merged_hi = hi
+    return merged_hi >= two_pi - tol_rad
+
+
+def _tag_split_full_holes(faces: list[dict[str, Any]], edges: list[dict[str, Any]]) -> None:
+    """识别 STEP 拆分出来的 360° 完整圆柱孔/孔口圆边，标记 params['isSplitFullHole'] = True。
+
+    仅当同实体内存在共享母线边（圆柱面）或共享端点（圆弧边）、同轴等径、且角域并集闭合满 360° 的连通分量时才打标；
+    腰型孔两端、键槽端部、圆角及局部外弧（如 19.44° 角弧）不会误标。
+    """
+    # 1. 圆柱面拆分整孔判定
+    cyl_candidates: list[dict[str, Any]] = []
+    for face_data in faces:
+        if face_data.get("surfaceType") != "cylinder":
+            continue
+        params = face_data.get("params")
+        if not isinstance(params, dict) or params.get("isFullCircle") is True:
+            continue
+        origin = params.get("origin")
+        axis = params.get("axis")
+        radius = params.get("radius")
+        axial_min = params.get("axialMin")
+        axial_max = params.get("axialMax")
+        if not (
+            isinstance(origin, list)
+            and len(origin) == 3
+            and isinstance(axis, list)
+            and len(axis) == 3
+            and isinstance(radius, (int, float))
+            and float(radius) > 1e-6
+            and isinstance(axial_min, (int, float))
+            and isinstance(axial_max, (int, float))
+        ):
+            continue
+        unit_axis = _normalize(axis)
+        if unit_axis is None:
+            continue
+        cyl_candidates.append(
+            {
+                "face": face_data,
+                "params": params,
+                "shape": face_data.get("shapeOrdinal", 1),
+                "origin": [float(v) for v in origin],
+                "axis": unit_axis,
+                "radius": float(radius),
+                "axialMin": float(axial_min),
+                "axialMax": float(axial_max),
+                "edges": set(face_data.get("edgeOrdinals") or ()),
+            }
+        )
+
+    cyl_visited = [False] * len(cyl_candidates)
+    for i, seed in enumerate(cyl_candidates):
+        if cyl_visited[i]:
+            continue
+        cyl_visited[i] = True
+        group = [seed]
+        r_tol = max(1e-3, seed["radius"] * 1e-4)
+        axis_tol = max(1e-3, seed["radius"] * 1e-4)
+        o0, a0 = seed["origin"], seed["axis"]
+        for j in range(i + 1, len(cyl_candidates)):
+            if cyl_visited[j]:
+                continue
+            cand = cyl_candidates[j]
+            if cand["shape"] != seed["shape"]:
+                continue
+            if abs(cand["radius"] - seed["radius"]) > r_tol:
+                continue
+            dot = (a0[0] * cand["axis"][0]) + (a0[1] * cand["axis"][1]) + (a0[2] * cand["axis"][2])
+            if abs(dot) < 1.0 - 1e-4:
+                continue
+            # 检查共轴：cand.origin 到 seed 轴线的垂直距离
+            dx = cand["origin"][0] - o0[0]
+            dy = cand["origin"][1] - o0[1]
+            dz = cand["origin"][2] - o0[2]
+            proj_t = (dx * a0[0]) + (dy * a0[1]) + (dz * a0[2])
+            perp_dist = math.hypot(dx - (proj_t * a0[0]), dy - (proj_t * a0[1]), dz - (proj_t * a0[2]))
+            if perp_dist > axis_tol:
+                continue
+            # 检查轴向范围存在正向重叠（避免首尾相接串联段误合并，同时兼容斜切/相贯拆分孔）
+            if dot >= 0.0:
+                c_min = proj_t + cand["axialMin"]
+                c_max = proj_t + cand["axialMax"]
+            else:
+                c_min = proj_t - cand["axialMax"]
+                c_max = proj_t - cand["axialMin"]
+            if (min(c_max, seed["axialMax"]) - max(c_min, seed["axialMin"])) <= 1e-3:
+                continue
+            cyl_visited[j] = True
+            group.append(cand)
+
+        if len(group) < 2:
+            continue
+        basis = _radial_basis_for_axis(a0)
+        if basis is None:
+            continue
+        u_axis, v_axis = basis
+        # 按共享母线边拆连通分量
+        comp_seen = [False] * len(group)
+        for start_idx in range(len(group)):
+            if comp_seen[start_idx]:
+                continue
+            comp_seen[start_idx] = True
+            queue = [start_idx]
+            comp = []
+            while queue:
+                cur_idx = queue.pop()
+                comp.append(group[cur_idx])
+                cur_edges = group[cur_idx]["edges"]
+                for nxt_idx in range(len(group)):
+                    if not comp_seen[nxt_idx] and (cur_edges & group[nxt_idx]["edges"]):
+                        comp_seen[nxt_idx] = True
+                        queue.append(nxt_idx)
+            if len(comp) < 2:
+                continue
+            intervals: list[tuple[float, float]] = []
+            for item in comp:
+                p = item["params"]
+                interval = _arc_interval_in_basis(
+                    o0,
+                    u_axis,
+                    v_axis,
+                    p.get("startPoint"),
+                    p.get("midPoint"),
+                    p.get("endPoint"),
+                    p.get("arcAngleDeg"),
+                    item["radius"],
+                )
+                if interval is not None:
+                    intervals.append(interval)
+            if _intervals_cover_full_circle(intervals):
+                for item in comp:
+                    item["params"]["isSplitFullHole"] = True
+
+    # 2. 圆弧边拆分整圆判定
+    edge_candidates: list[dict[str, Any]] = []
+    for edge_data in edges:
+        if edge_data.get("curveType") != "circle":
+            continue
+        params = edge_data.get("params")
+        if not isinstance(params, dict) or params.get("isFullCircle") is True:
+            continue
+        center = params.get("center")
+        axis = params.get("axis")
+        radius = params.get("radius")
+        sp = params.get("startPoint")
+        ep = params.get("endPoint")
+        if not (
+            isinstance(center, list)
+            and len(center) == 3
+            and isinstance(axis, list)
+            and len(axis) == 3
+            and isinstance(radius, (int, float))
+            and float(radius) > 1e-6
+            and isinstance(sp, list)
+            and len(sp) == 3
+            and isinstance(ep, list)
+            and len(ep) == 3
+        ):
+            continue
+        unit_axis = _normalize(axis)
+        if unit_axis is None:
+            continue
+        edge_candidates.append(
+            {
+                "edge": edge_data,
+                "params": params,
+                "shape": edge_data.get("shapeOrdinal", 1),
+                "center": [float(v) for v in center],
+                "axis": unit_axis,
+                "radius": float(radius),
+                "endpoints": ([float(v) for v in sp], [float(v) for v in ep]),
+            }
+        )
+
+    edge_visited = [False] * len(edge_candidates)
+    for i, seed in enumerate(edge_candidates):
+        if edge_visited[i]:
+            continue
+        edge_visited[i] = True
+        group = [seed]
+        r_tol = max(1e-3, seed["radius"] * 1e-4)
+        c_tol = max(1e-3, seed["radius"] * 1e-4)
+        c0, a0 = seed["center"], seed["axis"]
+        for j in range(i + 1, len(edge_candidates)):
+            if edge_visited[j]:
+                continue
+            cand = edge_candidates[j]
+            if cand["shape"] != seed["shape"]:
+                continue
+            if abs(cand["radius"] - seed["radius"]) > r_tol:
+                continue
+            if _distance(c0, cand["center"]) > c_tol:
+                continue
+            dot = (a0[0] * cand["axis"][0]) + (a0[1] * cand["axis"][1]) + (a0[2] * cand["axis"][2])
+            if abs(dot) < 1.0 - 1e-4:
+                continue
+            edge_visited[j] = True
+            group.append(cand)
+
+        if len(group) < 2:
+            continue
+        basis = _radial_basis_for_axis(a0)
+        if basis is None:
+            continue
+        u_axis, v_axis = basis
+        ep_tol = max(1e-2, seed["radius"] * 1e-3)
+        comp_seen = [False] * len(group)
+        for start_idx in range(len(group)):
+            if comp_seen[start_idx]:
+                continue
+            comp_seen[start_idx] = True
+            queue = [start_idx]
+            comp = []
+            while queue:
+                cur_idx = queue.pop()
+                comp.append(group[cur_idx])
+                cur_eps = group[cur_idx]["endpoints"]
+                for nxt_idx in range(len(group)):
+                    if comp_seen[nxt_idx]:
+                        continue
+                    nxt_eps = group[nxt_idx]["endpoints"]
+                    if any(_distance(p1, p2) <= ep_tol for p1 in cur_eps for p2 in nxt_eps):
+                        comp_seen[nxt_idx] = True
+                        queue.append(nxt_idx)
+            if len(comp) < 2:
+                continue
+            intervals = []
+            for item in comp:
+                p = item["params"]
+                interval = _arc_interval_in_basis(
+                    c0,
+                    u_axis,
+                    v_axis,
+                    p.get("startPoint"),
+                    p.get("midPoint"),
+                    p.get("endPoint"),
+                    p.get("arcAngleDeg"),
+                    item["radius"],
+                )
+                if interval is not None:
+                    intervals.append(interval)
+            if _intervals_cover_full_circle(intervals):
+                for item in comp:
+                    item["params"]["isSplitFullHole"] = True
 
 
 def _extract_face_geometry(face: Any) -> dict[str, Any]:
@@ -2110,13 +2579,15 @@ def _extract_refs_prototype(
         face_edge_polygon_nodes[face_ordinal] = edge_polygons
         face_boxes[face_ordinal] = geometry["bbox"]
         face_meshes[face_ordinal] = geometry
-        total_face_area += geometry["area"]
+        surface_type = _enum_name(surface.GetType(), "GeomAbs_")
+        exact_area = _exact_face_area(face, surface_type, geometry["area"])
+        total_face_area += exact_area
         face_data = {
             "ordinal": face_ordinal,
             "shapeOrdinal": shape_local_by_face.get(face_ordinal, 1),
             "shapeHash": _shape_hash(face),
-            "surfaceType": _enum_name(surface.GetType(), "GeomAbs_"),
-            "area": geometry["area"],
+            "surfaceType": surface_type,
+            "area": exact_area,
             "center": geometry["center"],
             "normal": geometry["normal"],
             "bbox": geometry["bbox"],
@@ -2130,9 +2601,19 @@ def _extract_refs_prototype(
             face_data["nodesArray"] = geometry["nodesArray"]
             face_data["normalsArray"] = geometry["normalsArray"]
             face_data["trianglesArray"] = geometry["trianglesArray"]
-        if not (geometry["triangleCount"] > 0 and geometry["area"] > 1e-12):
+        if not (geometry["triangleCount"] > 0 and exact_area > 1e-12):
             face_data["referenceable"] = False
         params = _surface_params(surface, options.digits)
+        if surface_type == "cylinder" and "origin" in params and "axis" in params:
+            axial_extents = _cylinder_axial_extents(
+                params["origin"],
+                params["axis"],
+                geometry["nodes"],
+                geometry["bbox"],
+                options.digits,
+            )
+            if axial_extents is not None:
+                params["axialMin"], params["axialMax"], params["axialExact"] = axial_extents
         if params:
             face_data["params"] = params
         faces.append(face_data)
@@ -2157,16 +2638,25 @@ def _extract_refs_prototype(
         if not points:
             points = _extract_edge_points_from_curve(edge, edge_deflection, options.max_edge_points)
         closed = bool(BRep_Tool.IsClosed_s(edge))
-        length = _polyline_length(points, closed)
-        total_edge_length += length
+        polyline_length = _polyline_length(points, closed)
         bbox = _bbox_from_points(points)
         edge_boxes[edge_ordinal] = bbox
         seam = any(BRep_Tool.IsClosed_s(edge, TopoDS.Face_s(face_map.FindKey(face_ordinal))) for face_ordinal in edge_face_ordinals.get(edge_ordinal, []))
         degenerated = bool(BRep_Tool.Degenerated_s(edge))
+        curve_type = _enum_name(curve.GetType(), "GeomAbs_")
+        params = _curve_params(curve, options.digits)
+        length = _exact_edge_length(
+            edge,
+            curve_type,
+            params,
+            polyline_length,
+            degenerated=degenerated,
+        )
+        total_edge_length += length
         edge_data = {
             "ordinal": edge_ordinal,
             "shapeOrdinal": shape_local_by_edge.get(edge_ordinal, 1),
-            "curveType": _enum_name(curve.GetType(), "GeomAbs_"),
+            "curveType": curve_type,
             "length": length,
             "center": _polyline_center(points),
             "bbox": bbox,
@@ -2181,7 +2671,6 @@ def _extract_refs_prototype(
             edge_data["seam"] = True
         if degenerated or len(points) < 2:
             edge_data["referenceable"] = False
-        params = _curve_params(curve, options.digits)
         if params:
             edge_data["params"] = params
         face_shapes = [
@@ -2205,6 +2694,8 @@ def _extract_refs_prototype(
             enabled_visibility_classes=options.edge_visibility_classes,
         )
         edges.append(edge_data)
+
+    _tag_split_full_holes(faces, edges)
 
     total_area = max(total_face_area, 1e-12)
     total_length = max(total_edge_length, 1e-12)

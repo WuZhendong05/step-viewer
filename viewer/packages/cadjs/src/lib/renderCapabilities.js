@@ -75,6 +75,7 @@ const VIEWPORT_TOOLS = Object.freeze({
   select: true,
   pan: true,
   draw: true,
+  measure: true,
   orbit: true,
   screenshot: true
 });
@@ -107,6 +108,9 @@ const ROBOT_CAPABILITIES = Object.freeze({
   sheetKind: RENDER_FORMAT.URDF,
   label: "URDF",
   sceneScale: "urdf",
+  // URDF/SRDF/SDF scenes use meter-scale coordinates; disable CAD mm measurement until
+  // unit-aware robot measurement is supported.
+  tools: Object.freeze({ ...VIEWPORT_TOOLS, measure: false }),
   // No selection. A URDF is a link tree, so links CAN be made pickable — that was tried and
   // removed: selecting one gives you nothing to do with it. There is no copyable reference
   // for a link the way there is for a STEP face or occurrence, so the whole affordance was
@@ -211,6 +215,8 @@ export const RENDER_CAPABILITIES = Object.freeze({
     iconKind: ENTRY_ICON_KIND.IMPLICIT,
     sheetKind: RENDER_FORMAT.IMPLICIT,
     label: "Implicit",
+    // Implicit models render via GLSL raymarching without Three.js display mesh records.
+    tools: Object.freeze({ ...VIEWPORT_TOOLS, measure: false }),
     params: PARAMETER_SOURCE.MODULE,
     animations: true,
     // Rendered live from its own GLSL: there is no baked artifact to be stale, so an

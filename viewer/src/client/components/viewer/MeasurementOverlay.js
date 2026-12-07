@@ -1,0 +1,325 @@
+// 测量 3D 尺寸标尺与特征捕捉的屏幕空间叠加层。
+//
+// 底层 SVG (pointer-events-none) 画捕捉符号、轴线、尺寸线与箭头；
+// 上层 HTML 药丸标签清晰可读，点击可直接选中对应测量条目。
+
+import { MEASUREMENT_SNAP_KIND } from "cadjs/lib/viewer/measurementMath";
+
+const MEASURE_ARROW_ID = "cadMeasureDimArrow";
+const MEASURE_ARROW_ACTIVE_ID = "cadMeasureDimArrowActive";
+
+const COLOR_DEFAULT = "#0EA5E9"; // 工程青，区别于高亮蓝(#4f9dff)与包围盒琥珀(#BA7517)
+const COLOR_ACTIVE = "#F97316";  // 选中态橙色
+const COLOR_PREVIEW = "#38BDF8";
+const COLOR_SNAP = "#10B981";    // 捕捉/端点球/交线/原点高亮绿
+const AXIS_COLORS = Object.freeze({
+  x: "#EF4444", // 红 dx
+  y: "#22C55E", // 绿 dy
+  z: "#3B82F6"  // 蓝 dz
+});
+
+function SnapGlyph({ marker, color }) {
+  if (!marker) {
+    return null;
+  }
+  const { x, y, snapKind } = marker;
+  if (snapKind === MEASUREMENT_SNAP_KIND.ENDPOINT || snapKind === MEASUREMENT_SNAP_KIND.MESH_VERTEX) {
+    return (
+      <rect
+        x={x - 4.5}
+        y={y - 4.5}
+        width={9}
+        height={9}
+        fill="none"
+        stroke={color}
+        strokeWidth={1.8}
+      />
+    );
+  }
+  if (snapKind === MEASUREMENT_SNAP_KIND.CENTER) {
+    return (
+      <g stroke={color} strokeWidth={1.6} fill="none">
+        <circle cx={x} cy={y} r={5.5} />
+        <line x1={x - 9} y1={y} x2={x + 9} y2={y} />
+        <line x1={x} y1={y - 9} x2={x} y2={y + 9} />
+      </g>
+    );
+  }
+  if (snapKind === MEASUREMENT_SNAP_KIND.MIDPOINT) {
+    return (
+      <polygon
+        points={`${x},${y - 6} ${x + 6},${y} ${x},${y + 6} ${x - 6},${y}`}
+        fill="none"
+        stroke={color}
+        strokeWidth={1.8}
+      />
+    );
+  }
+  return (
+    <circle
+      cx={x}
+      cy={y}
+      r={4.5}
+      fill={color}
+      fillOpacity={0.22}
+      stroke={color}
+      strokeWidth={1.8}
+    />
+  );
+}
+
+function MeasurementSvgItem({ item }) {
+  if (!item) {
+    return null;
+  }
+  const stroke = item.isPreview
+    ? COLOR_PREVIEW
+    : item.active
+      ? COLOR_ACTIVE
+      : COLOR_DEFAULT;
+  const arrowId = item.active ? MEASURE_ARROW_ACTIVE_ID : MEASURE_ARROW_ID;
+  const dash = item.isPreview ? "5 4" : undefined;
+
+  return (
+    <g>
+      {item.axisLine ? (
+        <line
+          x1={item.axisLine.ax}
+          y1={item.axisLine.ay}
+          x2={item.axisLine.bx}
+          y2={item.axisLine.by}
+          stroke={stroke}
+          strokeOpacity={0.55}
+          strokeWidth={1}
+          strokeDasharray="6 3 2 3"
+        />
+      ) : null}
+
+      {item.centerMarkers?.map((pt, index) => (
+        <g key={`c-${index}`} stroke={stroke} strokeWidth={1.2} strokeOpacity={0.85}>
+          <line x1={pt.x - 5} y1={pt.y} x2={pt.x + 5} y2={pt.y} />
+          <line x1={pt.x} y1={pt.y - 5} x2={pt.x} y2={pt.y + 5} />
+        </g>
+      ))}
+
+      {/* MISUMI meviy 风格：红(dx)/绿(dy)/蓝(dz) 正交轴向分量折线 */}
+      {item.componentLines?.map((seg, index) => (
+        <g key={`comp-${index}`}>
+          <line
+            x1={seg.ax}
+            y1={seg.ay}
+            x2={seg.bx}
+            y2={seg.by}
+            stroke={AXIS_COLORS[seg.axis] || stroke}
+            strokeWidth={item.active ? 1.8 : 1.35}
+            strokeOpacity={item.isPreview ? 0.72 : 0.92}
+            strokeDasharray={item.isPreview ? "4 3" : undefined}
+          />
+          <circle cx={seg.bx} cy={seg.by} r={2} fill={AXIS_COLORS[seg.axis] || stroke} />
+        </g>
+      ))}
+
+      {/* MISUMI meviy 风格：两相交平面绿色交线 + 两端绿色圆球 */}
+      {item.intersectionLine ? (
+        <g>
+          <line
+            x1={item.intersectionLine.ax}
+            y1={item.intersectionLine.ay}
+            x2={item.intersectionLine.bx}
+            y2={item.intersectionLine.by}
+            stroke={COLOR_SNAP}
+            strokeWidth={item.active ? 2.5 : 2}
+          />
+          <circle cx={item.intersectionLine.ax} cy={item.intersectionLine.ay} r={4} fill={COLOR_SNAP} stroke="#ffffff" strokeWidth={1.2} />
+          <circle cx={item.intersectionLine.bx} cy={item.intersectionLine.by} r={4} fill={COLOR_SNAP} stroke="#ffffff" strokeWidth={1.2} />
+        </g>
+      ) : null}
+
+      {item.line ? (
+        <>
+          <line
+            x1={item.line.ax}
+            y1={item.line.ay}
+            x2={item.line.bx}
+            y2={item.line.by}
+            stroke={stroke}
+            strokeWidth={item.active ? 2 : 1.6}
+            strokeDasharray={dash}
+            markerStart={item.line.lengthPx >= 20 ? `url(#${arrowId})` : undefined}
+            markerEnd={item.line.lengthPx >= 20 ? `url(#${arrowId})` : undefined}
+          />
+          <circle
+            cx={item.line.ax}
+            cy={item.line.ay}
+            r={item.mode === "single" && item.kind === "length" ? 4 : 3.2}
+            fill={item.mode === "single" && item.kind === "length" ? COLOR_SNAP : stroke}
+            stroke="#ffffff"
+            strokeWidth={1}
+          />
+          <circle
+            cx={item.line.bx}
+            cy={item.line.by}
+            r={item.mode === "single" && item.kind === "length" ? 4 : 3.2}
+            fill={item.mode === "single" && item.kind === "length" ? COLOR_SNAP : stroke}
+            stroke="#ffffff"
+            strokeWidth={1}
+          />
+        </>
+      ) : null}
+
+      {item.pointMarker ? (
+        <circle
+          cx={item.pointMarker.x}
+          cy={item.pointMarker.y}
+          r={4}
+          fill={stroke}
+          stroke="#ffffff"
+          strokeWidth={1.2}
+        />
+      ) : null}
+    </g>
+  );
+}
+
+export default function MeasurementOverlay({
+  overlay,
+  interactive = true,
+  onSelectMeasurement
+}) {
+  if (!overlay) {
+    return null;
+  }
+  const allItems = [
+    ...(overlay.items || []),
+    ...(overlay.previewItem ? [overlay.previewItem] : [])
+  ];
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden select-none">
+      <svg
+        className="h-full w-full"
+        viewBox={`0 0 ${overlay.width} ${overlay.height}`}
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <marker
+            id={MEASURE_ARROW_ID}
+            viewBox="0 0 10 10"
+            refX="10"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0 1.5L10 5L0 8.5Z" fill={COLOR_DEFAULT} />
+          </marker>
+          <marker
+            id={MEASURE_ARROW_ACTIVE_ID}
+            viewBox="0 0 10 10"
+            refX="10"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0 1.5L10 5L0 8.5Z" fill={COLOR_ACTIVE} />
+          </marker>
+        </defs>
+
+        {allItems.map((item) => (
+          <MeasurementSvgItem key={item.id} item={item} />
+        ))}
+
+        {/* 测量模式下标记零件基准原点 (0,0,0) */}
+        {overlay.originMarker ? (
+          <g>
+            <circle
+              cx={overlay.originMarker.x}
+              cy={overlay.originMarker.y}
+              r={4.5}
+              fill={COLOR_SNAP}
+              fillOpacity={0.9}
+              stroke="#ffffff"
+              strokeWidth={1.4}
+            />
+          </g>
+        ) : null}
+
+        <SnapGlyph marker={overlay.pendingMarker} color={COLOR_ACTIVE} />
+        <SnapGlyph marker={overlay.hoverMarker} color={COLOR_SNAP} />
+      </svg>
+
+      {/* 红/绿/蓝正交分量小标签（仅当前选中或预览测量且线段足够长时展示，避免拥挤） */}
+      {allItems.map((item) => (
+        (item.active || item.isPreview)
+          ? (item.componentLines || []).map((seg, idx) => (
+            seg.lengthPx >= 28 ? (
+              <span
+                key={`clbl-${item.id}-${idx}`}
+                style={{
+                  left: `${seg.labelX}px`,
+                  top: `${seg.labelY}px`,
+                  transform: "translate(-50%, -50%)",
+                  color: AXIS_COLORS[seg.axis] || COLOR_DEFAULT
+                }}
+                className="pointer-events-none absolute whitespace-nowrap rounded bg-background/85 px-1 py-0.5 font-mono text-[10px] font-semibold leading-none shadow-xs"
+              >
+                {seg.text}
+              </span>
+            ) : null
+          ))
+          : null
+      ))}
+
+      {/* 可交互尺寸标签胶囊 */}
+      {allItems.map((item) => {
+        const clickable = interactive && !item.isPreview;
+        return item.label?.text ? (
+          <button
+            key={`lbl-${item.id}`}
+            type="button"
+            disabled={!clickable}
+            tabIndex={clickable ? 0 : -1}
+            onClick={(event) => {
+              if (!clickable) {
+                return;
+              }
+              event.stopPropagation();
+              onSelectMeasurement?.(item.id);
+            }}
+            style={{
+              left: `${item.label.x}px`,
+              top: `${item.label.y}px`,
+              transform: "translate(-50%, -50%)"
+            }}
+            className={`absolute whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11px] font-medium leading-tight shadow-sm transition ${
+              item.isPreview
+                ? "pointer-events-none border border-sky-400/70 bg-background/85 text-sky-600 dark:text-sky-300"
+                : !clickable
+                  ? "pointer-events-none border border-sky-500/60 bg-background/90 text-foreground"
+                  : item.active
+                    ? "pointer-events-auto cursor-pointer border border-orange-500 bg-orange-500 text-white"
+                    : "pointer-events-auto cursor-pointer border border-sky-500/60 bg-background/90 text-foreground hover:border-orange-500 hover:bg-orange-500/10"
+            }`}
+          >
+            {item.label.text}
+          </button>
+        ) : null;
+      })}
+
+      {/* 光标捕捉徽章 */}
+      {overlay.hoverMarker?.badgeText ? (
+        <div
+          style={{
+            left: `${overlay.hoverMarker.x + 12}px`,
+            top: `${overlay.hoverMarker.y - 14}px`
+          }}
+          className="pointer-events-none absolute rounded bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white shadow-sm"
+        >
+          {overlay.hoverMarker.badgeText}
+        </div>
+      ) : null}
+    </div>
+  );
+}

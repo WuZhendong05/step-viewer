@@ -29,7 +29,11 @@ from typing import Any, Mapping
 # imports the CAD runtime) so the viewer's validator can gate on the same number without
 # loading OCP. Bumping it invalidates every assembly package: it is the single invalidation
 # channel, in place of per-field compatibility branches.
-ASSEMBLY_PACKAGE_SCHEMA_VERSION = 2
+# v3: fixes OCCT enum cache poisoning of edge curveType and adds exact analytic
+# measurement fields (edge endpoints/arc angles, exact plane area, cylinder axial extents).
+# v4: adds exact cylinder UV arc bounds (startPoint/midPoint/endPoint/arcAngleDeg/isFullCircle)
+# and B-Rep topology-verified isSplitFullHole tagging for split cylinder faces & circle edges.
+ASSEMBLY_PACKAGE_SCHEMA_VERSION = 4
 
 SCHEMA_VERSION_FIELD = "packageSchemaVersion"
 BAKE_HASH_FIELD = "bakeHash"

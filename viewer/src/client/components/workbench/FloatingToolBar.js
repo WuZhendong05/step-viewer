@@ -8,6 +8,7 @@ import {
   Pause,
   Play,
   PenTool,
+  Ruler,
   X
 } from "lucide-react";
 import {
@@ -125,6 +126,8 @@ function DesktopFloatingToolBar({
   handleAnimationPlayToggle,
   drawToolActive,
   panToolActive,
+  measureToolActive = false,
+  measurementCount = 0,
   handleSelectTabToolMode,
   viewerLoading,
   selectedMeshData,
@@ -167,7 +170,8 @@ function DesktopFloatingToolBar({
     : selectedMeshData;
   const showToolCluster = supportsTool(renderFormat, "select") ||
     supportsTool(renderFormat, "pan") ||
-    supportsTool(renderFormat, "draw");
+    supportsTool(renderFormat, "draw") ||
+    supportsTool(renderFormat, "measure");
   const captureDisabled = viewerLoading || !viewportContent;
   const selectDisabled = viewerLoading ||
     !viewportContent ||
@@ -309,6 +313,25 @@ function DesktopFloatingToolBar({
                   >
                     <PenTool className="size-4" strokeWidth={2} aria-hidden="true" />
                   </ToolbarButton>
+
+                  {supportsTool(renderFormat, "measure") ? (
+                    <ToolbarButton
+                      label={measureToolActive ? "退出测量 (M)" : "测量 (M)"}
+                      active={measureToolActive}
+                      onClick={() => handleSelectTabToolMode(measureToolActive ? "references" : "measure")}
+                      disabled={viewerLoading || !viewportContent}
+                      aria-pressed={measureToolActive}
+                    >
+                      <span className="relative inline-flex items-center justify-center">
+                        <Ruler className="size-4" strokeWidth={2} aria-hidden="true" />
+                        {measurementCount > 0 ? (
+                          <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-500 px-0.5 text-[9px] font-semibold leading-none text-white">
+                            {measurementCount}
+                          </span>
+                        ) : null}
+                      </span>
+                    </ToolbarButton>
+                  ) : null}
 
                   {animationButton}
                 </>

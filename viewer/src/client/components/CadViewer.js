@@ -167,8 +167,14 @@ import {
   boundingBoxOverlayEqual,
   buildBoundingBoxOverlay
 } from "./viewer/boundingBoxGeometry";
+import MeasurementOverlay from "./viewer/MeasurementOverlay";
+import {
+  buildMeasurementOverlay,
+  measurementOverlayEqual
+} from "./viewer/measurementOverlayGeometry";
 import { useImplicitRaymarch } from "./viewer/hooks/useImplicitRaymarch";
 import { useViewerDrawingOverlay } from "./viewer/hooks/useViewerDrawingOverlay";
+import { useViewerMeasurement } from "./viewer/hooks/useViewerMeasurement";
 import { useViewerPicking } from "./viewer/hooks/useViewerPicking";
 import { useViewerRuntime } from "./viewer/hooks/useViewerRuntime";
 import { PREVIEW_AUTO_ROTATE_SPEED } from "./viewer/orbitControls";
@@ -1972,7 +1978,20 @@ const CadViewer = forwardRef(function CadViewer({
   onContextReference,
   onViewerAlertChange,
   onStepModuleTransformDetectedChange,
-  urdfPosePicker = null
+  urdfPosePicker = null,
+  measureEnabled = false,
+  measurementSnapMode = "auto",
+  measurementUnit = "mm",
+  measurementDecimals = 2,
+  measurementShowComponents = true,
+  measurements = [],
+  activeMeasurementId = "",
+  pendingMeasurementTarget = null,
+  measurementPreviewResult = null,
+  onMeasurementHoverSnapChange,
+  onMeasurementPickTarget,
+  onMeasurementClickEmpty,
+  onSelectMeasurement
 }, ref) {
   const stepParameterRuntime = stepParameters;
   const stepAnimationPlaying = Boolean(stepParameterRuntime?.animationState?.playing);
@@ -2043,6 +2062,30 @@ const CadViewer = forwardRef(function CadViewer({
   // ref 初值必须与 CadWorkspace 的 state 初值一致，否则首帧两者会打架。
   const boundingBoxEnabledRef = useRef(true);
   const [boundingBoxOverlay, setBoundingBoxOverlay] = useState(null);
+  const [measurementOverlay, setMeasurementOverlay] = useState(null);
+  const [measurementHoverSnap, setMeasurementHoverSnap] = useState(null);
+  const measurementRenderInputRef = useRef({
+    measureEnabled: false,
+    measurements: [],
+    activeMeasurementId: "",
+    pendingTarget: null,
+    hoverSnap: null,
+    previewResult: null,
+    unit: "mm",
+    decimals: 2,
+    showComponentLines: true
+  });
+  measurementRenderInputRef.current = {
+    measureEnabled: Boolean(measureEnabled),
+    measurements: Array.isArray(measurements) ? measurements : [],
+    activeMeasurementId: String(activeMeasurementId || ""),
+    pendingTarget: pendingMeasurementTarget || null,
+    hoverSnap: measureEnabled ? measurementHoverSnap : null,
+    previewResult: measureEnabled ? measurementPreviewResult : null,
+    unit: measurementUnit,
+    decimals: measurementDecimals,
+    showComponentLines: Boolean(measurementShowComponents)
+  };
   // 舞台/网格重算 floorZ 需要的最小上下文（构建场景时缓存）。
   const stageRefreshRef = useRef(null);
   const clipSettingsRef = useRef(normalizeStepClipSettings(null));
@@ -2486,6 +2529,7 @@ const CadViewer = forwardRef(function CadViewer({
   const syncViewPlaneOrientation = (runtime = runtimeRef.current) => {
     // 放在最前面：包围盒叠加层不依赖朝向对象是否可读（某些过渡帧里它会为空）。
     syncBoundingBoxOverlay(runtime);
+    syncMeasurementOverlay(runtime);
     const nextOrientation = readViewPlaneOrientation(runtime);
     if (!nextOrientation) {
       return;
@@ -2565,6 +2609,47 @@ const CadViewer = forwardRef(function CadViewer({
     });
     setBoundingBoxOverlay((current) => (
       boundingBoxOverlayEqual(current, next) ? current : next
+    ));
+  };
+  const syncMeasurementOverlay = (runtime = runtimeRef.current) => {
+    const input = measurementRenderInputRef.current;
+    const hasAnything = Boolean(
+      input.measureEnabled ||
+      input.measurements.length ||
+      input.pendingTarget ||
+      input.hoverSnap ||
+      input.previewResult
+    );
+    if (!hasAnything || previewMode) {
+      setMeasurementOverlay((current) => (current === null ? current : null));
+      return;
+    }
+    const host = interactionHostRef.current;
+    const rect = host?.getBoundingClientRect?.();
+    const group = runtime?.modelGroup;
+    if (!runtime?.THREE || !runtime?.camera || !group || !rect?.width || !rect?.height) {
+      setMeasurementOverlay((current) => (current === null ? current : null));
+      return;
+    }
+    group.updateWorldMatrix?.(true, false);
+    const next = buildMeasurementOverlay({
+      THREE: runtime.THREE,
+      camera: runtime.camera,
+      modelGroup: group,
+      width: rect.width,
+      height: rect.height,
+      measurements: input.measurements,
+      activeMeasurementId: input.activeMeasurementId,
+      pendingTarget: input.pendingTarget,
+      hoverSnap: input.hoverSnap,
+      previewResult: input.previewResult,
+      unit: input.unit,
+      decimals: input.decimals,
+      showComponentLines: input.showComponentLines,
+      showOriginMarker: input.measureEnabled
+    });
+    setMeasurementOverlay((current) => (
+      measurementOverlayEqual(current, next) ? current : next
     ));
   };
   // 摆正后零件最低点变了，网格/舞台要跟着落到新的最低面上。
@@ -5830,6 +5915,54 @@ const CadViewer = forwardRef(function CadViewer({
     drawingMinStrokeLengthPx: DRAWING_MIN_STROKE_LENGTH_PX
   });
 
+  const measurementHoveredRefIdRef = useRef("");
+  const handleMeasurementHoverSnap = useCallback((snap) => {
+    setMeasurementHoverSnap(snap);
+    onMeasurementHoverSnapChange?.(snap);
+    if (measureEnabled) {
+      const refId = snap?.kind === "face" || snap?.kind === "edge"
+        ? String(snap.referenceId || "")
+        : "";
+      measurementHoveredRefIdRef.current = refId;
+      onHoverReferenceChange?.(refId);
+    } else if (measurementHoveredRefIdRef.current) {
+      measurementHoveredRefIdRef.current = "";
+      onHoverReferenceChange?.("");
+    }
+  }, [measureEnabled, onHoverReferenceChange, onMeasurementHoverSnapChange]);
+
+  useEffect(() => {
+    syncMeasurementOverlay();
+  }, [
+    measureEnabled,
+    previewMode,
+    measurements,
+    activeMeasurementId,
+    pendingMeasurementTarget,
+    measurementHoverSnap,
+    measurementPreviewResult,
+    measurementUnit,
+    measurementDecimals,
+    measurementShowComponents,
+    viewerReadyTick
+  ]);
+
+  useViewerMeasurement({
+    runtimeRef,
+    mountRef: interactionHostRef,
+    sceneMountRef: mountRef,
+    measureEnabled: measureEnabled && !previewMode && hasViewportContent,
+    previewMode,
+    selectorRuntime: activeSelectorRuntime,
+    hiddenPartIds,
+    focusedPartId: focusedPartIds,
+    snapMode: measurementSnapMode,
+    onHoverSnapChange: handleMeasurementHoverSnap,
+    onPickTarget: onMeasurementPickTarget,
+    onClickEmpty: onMeasurementClickEmpty,
+    viewerReadyTick
+  });
+
   useViewerPicking({
     runtimeRef,
     mountRef: interactionHostRef,
@@ -5916,6 +6049,11 @@ const CadViewer = forwardRef(function CadViewer({
       />
       {/* 外包围盒叠加层：z-20 低于坐标系 HUD（z-30），不遮住左下角三角架。 */}
       <BoundingBoxOverlay overlay={boundingBoxOverlay} />
+      <MeasurementOverlay
+        overlay={measurementOverlay}
+        interactive={measureEnabled}
+        onSelectMeasurement={onSelectMeasurement}
+      />
       {error ? (
         <p role="alert" className="cad-glass-popover pointer-events-none absolute left-4 top-24 z-20 rounded-[10px] border border-[var(--ui-error-bg)] px-4 py-3 text-sm text-[var(--ui-error-text)] shadow-[var(--ui-shadow-soft)] sm:top-20">
           {error}

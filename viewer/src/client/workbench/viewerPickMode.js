@@ -4,6 +4,7 @@ import { VIEWER_PICK_MODE } from "cadjs/lib/viewer/constants.js";
 // topology never picks, so this function no longer needs to know which format it is.
 export function viewerPickModeForRenderPane({
   panToolActive = false,
+  measureToolActive = false,
   topologySelectionPending = false,
   topologySelectionUnavailable = false,
   topologySelectionDeferred = false,
@@ -12,9 +13,9 @@ export function viewerPickModeForRenderPane({
   assemblyPickingActive = false,
   focusedPartIds = ""
 } = {}) {
-  // While panning, a drag is a camera move — picking on release would select
-  // whatever the drag happened to finish over.
-  if (panToolActive) {
+  // While panning or measuring, ordinary topology picking yields so pointer gestures
+  // do not conflict with pan drags or measurement snapping.
+  if (panToolActive || measureToolActive) {
     return VIEWER_PICK_MODE.NONE;
   }
   if (topologySelectionPending || topologySelectionUnavailable || topologySelectionDeferred) {

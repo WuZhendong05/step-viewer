@@ -125,7 +125,7 @@ function transformParams(transform, params) {
   if (!isObject(params)) {
     return params;
   }
-  const pointKeys = new Set(["origin", "center", "location"]);
+  const pointKeys = new Set(["origin", "center", "location", "startPoint", "endPoint", "midPoint", "apex"]);
   const vectorKeys = new Set(["axis", "direction", "normal"]);
   return Object.fromEntries(Object.entries(params).map(([key, value]) => {
     if (pointKeys.has(key) && Array.isArray(value) && value.length === 3) {
@@ -418,6 +418,13 @@ function buildReference({
       kind: row.kind || null,
       bbox: row.bbox || null,
       surfaceType: row.surfaceType || null,
+      curveType: row.curveType || null,
+      area: row.area ?? null,
+      length: row.length ?? null,
+      dihedralDeg: row.dihedralDeg ?? null,
+      closed: selectorType === "edge"
+        ? (Boolean(row.flags && (row.flags & 1)) || row.params?.isFullCircle === true)
+        : false,
       center: row.center || null,
       normal: row.normal || null,
       params: row.params || null,
