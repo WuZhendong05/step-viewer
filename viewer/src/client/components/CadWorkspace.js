@@ -4968,6 +4968,14 @@ export default function CadWorkspace({
       cancelled = true;
     };
   }, [boundingBoxEnabled]);
+  // 进入测量模式时自动隐藏外包围盒与尺寸标注，避免与三维测量标尺/捕捉点视觉重叠；
+  // 仅在 measureToolActive 由 false → true 时单向触发，退出测量不自动恢复，
+  // 且测量中手动重新开启不会被强制关闭。
+  useLayoutEffect(() => {
+    if (measureToolActive) {
+      setBoundingBoxEnabled(false);
+    }
+  }, [measureToolActive]);
   // ---------- 三维尺寸测量（路线 2：前端解析几何引擎） ----------
   const [measurementsByKey, setMeasurementsByKey] = useState(() => ({}));
   const [pendingMeasurementTarget, setPendingMeasurementTarget] = useState(null);
