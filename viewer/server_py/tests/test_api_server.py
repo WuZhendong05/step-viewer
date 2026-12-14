@@ -22,7 +22,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 from server_py import api_server  # noqa: E402
 
-API_KEY = "test-secret-key"
 _BOUNDARY = "----step-viewer-test-boundary-7d1f2a"
 STEP_DOC = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 
@@ -111,16 +110,12 @@ class ApiServerTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self._old_upload_root = os.environ.get("VIEWER_UPLOAD_ROOT")
         os.environ["VIEWER_UPLOAD_ROOT"] = self._tmp.name
-        api_server._Ctx.api_key = API_KEY
         api_server._Ctx.viewer_base_url = ""
         api_server._Ctx.viewer_host = "127.0.0.1"
         api_server._Ctx.viewer_port = 3245
         api_server._Ctx.prewarm_url = "http://127.0.0.1:3245"  # absolute: Request() rejects relative URLs
-        self._old_url_rules = api_server._Ctx.url_allow_rules
         self._old_url_timeout = api_server._Ctx.url_timeout
         self._old_max_upload = api_server._Ctx.max_upload_bytes
-        # stepUrl is opt-in in production; tests opt in for loopback unless they say otherwise.
-        api_server._Ctx.url_allow_rules = api_server.parse_allow_rules("127.0.0.0/8")
         api_server._Ctx.url_timeout = 5
         _StepHost.reset()
         self._file_host = api_server.ThreadingHTTPServer(("127.0.0.1", 0), _StepHost)
@@ -131,7 +126,6 @@ class ApiServerTest(unittest.TestCase):
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
     def tearDown(self):
-        api_server._Ctx.url_allow_rules = self._old_url_rules
         api_server._Ctx.url_timeout = self._old_url_timeout
         api_server._Ctx.max_upload_bytes = self._old_max_upload
         self._file_host.shutdown()
@@ -152,13 +146,9 @@ class ApiServerTest(unittest.TestCase):
         conn.close()
         return resp.status, data
 
-    def _auth(self):
-        return {"Authorization": f"Bearer {API_KEY}"}
-
     def _submit(self, *fields):
         body = _multipart(*fields)
-        headers = {**self._auth(),
-                   "Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"}
+        headers = {"Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"}
         return self._request("POST", "/api/v1/jobs", body=body, headers=headers)
 
     def _poll(self, job_id, attempts=200):
@@ -168,7 +158,7 @@ class ApiServerTest(unittest.TestCase):
         flight, not that the job is done.
         """
         for _ in range(attempts):
-            status, data = self._request("GET", f"/api/v1/jobs/{job_id}", headers=self._auth())
+            status, data = self._request("GET", f"/api/v1/jobs/{job_id}")
             self.assertEqual(status, 200)
             job = json.loads(data)
             if job["status"] in ("landed", "failed"):
@@ -176,32 +166,25 @@ class ApiServerTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"job {job_id} never reached a terminal status")
 
-    def _set_url_allow(self, spec):
-        api_server._Ctx.url_allow_rules = api_server.parse_allow_rules(spec)
-
-    # --- health / auth ---
+    # --- health / open access ---
     def test_healthz_is_open(self):
         status, data = self._request("GET", "/healthz")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(data)["ok"])
 
-    def test_api_requires_auth(self):
+    def test_api_allows_unauthenticated_requests(self):
+        status, root_data = self._request("GET", "/")
+        self.assertEqual(status, 200)
+        info = json.loads(root_data)
+        self.assertEqual(info["auth"], "none")
+        self.assertEqual(info["urlFetch"], "enabled")
+
         status, _ = self._request("GET", "/api/v1/jobs/whatever")
-        self.assertEqual(status, 401)
-        body = _multipart(("step", "a.step", b"x", None))
-        status, _ = self._request("POST", "/api/v1/jobs", body=body,
-                                  headers={"Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"})
-        self.assertEqual(status, 401)
-
-    def test_wrong_key_rejected(self):
+        self.assertEqual(status, 404)
+        # Legacy callers sending Authorization headers are tolerated harmlessly.
         status, _ = self._request("GET", "/api/v1/jobs/whatever",
-                                  headers={"Authorization": "Bearer wrong"})
-        self.assertEqual(status, 401)
-
-    def test_x_api_key_accepted(self):
-        status, data = self._request("GET", "/api/v1/jobs/whatever",
-                                     headers={"X-API-Key": API_KEY})
-        self.assertEqual(status, 404)  # authenticated; just not found
+                                  headers={"Authorization": "Bearer anything"})
+        self.assertEqual(status, 404)
 
     # --- upload / landing ---
     def test_upload_lands_step_and_features_then_landed(self):
@@ -295,12 +278,11 @@ class ApiServerTest(unittest.TestCase):
 
     def test_not_multipart_is_400(self):
         status, _ = self._request("POST", "/api/v1/jobs", body=b"step=hello",
-                                  headers={"Content-Type": "application/x-www-form-urlencoded",
-                                           **self._auth()})
+                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
         self.assertEqual(status, 400)
 
     def test_unknown_job_is_404(self):
-        status, _ = self._request("GET", "/api/v1/jobs/does-not-exist", headers=self._auth())
+        status, _ = self._request("GET", "/api/v1/jobs/does-not-exist")
         self.assertEqual(status, 404)
 
     def test_job_persists_to_disk_and_recovers_after_restart(self):
@@ -437,18 +419,6 @@ class ApiServerTest(unittest.TestCase):
             api_server._url_landing_name("https://h/download", "", "")
         self.assertEqual(ctx.exception.code, "url_name_unknown")
 
-    def test_parse_allow_rules_and_host_matching(self):
-        rules = api_server.parse_allow_rules(" *.aliyuncs.com , files.corp.local , 10.20.0.0/16 ,, ")
-        self.assertEqual(rules[0], ("host", "aliyuncs.com"))
-        self.assertEqual(rules[1], ("host", "files.corp.local"))
-        self.assertEqual(rules[2][0], "cidr")
-        self.assertTrue(api_server._host_rule_match(
-            "yhd-service-partfiltering.oss-cn-guangzhou.aliyuncs.com", "aliyuncs.com"))
-        self.assertTrue(api_server._host_rule_match("aliyuncs.com", "aliyuncs.com"))
-        self.assertFalse(api_server._host_rule_match("evil-aliyuncs.com", "aliyuncs.com"))
-        with self.assertRaises(ValueError):
-            api_server.parse_allow_rules("10.0.0.0/99")
-
     def test_redact_url_strips_query_and_userinfo(self):
         self.assertEqual(
             api_server._redact_url("https://b.oss-cn-guangzhou.aliyuncs.com/a/b.step?sig=x&e=1"),
@@ -456,24 +426,23 @@ class ApiServerTest(unittest.TestCase):
         self.assertEqual(api_server._redact_url("http://u:p@host:8080/x.step?t=1"),
                          "http://host:8080/x.step")
 
-    def test_sample_oss_host_passes_the_intended_allowlist(self):
-        self._set_url_allow("*.aliyuncs.com")
-        api_server._check_url("https://yhd-service-partfiltering.oss-cn-guangzhou.aliyuncs.com/"
-                              "parts/f8bce4db/0a31fd0647fa4299a8af7b2c8b87b5bd/3d/"
-                              "0a31fd0647fa4299a8af7b2c8b87b5bd.step")
-
-    def test_stepurl_disabled_by_default_is_400(self):
-        self._set_url_allow("")
-        status, data = self._submit(("stepUrl", None, f"{self._url_base}/part.step".encode(), None))
-        self.assertEqual(status, 400)
-        self.assertIn("url_fetch_disabled", json.loads(data)["error"])
-
-    def test_stepurl_other_host_is_400(self):
-        self._set_url_allow("files.corp.local,10.20.0.0/16")
-        status, data = self._submit(("stepUrl", None, f"{self._url_base}/part.step".encode(), None))
-        self.assertEqual(status, 400)
-        self.assertIn("url_host_not_allowed", json.loads(data)["error"])
-        self.assertEqual(_StepHost.seen, [], "a rejected host must never be contacted")
+    def test_check_url_allows_any_http_or_https_host(self):
+        self.assertEqual(
+            api_server._check_url(
+                "https://yhd-service-partfiltering.oss-cn-guangzhou.aliyuncs.com/"
+                "parts/f8bce4db/0a31fd0647fa4299a8af7b2c8b87b5bd/3d/"
+                "0a31fd0647fa4299a8af7b2c8b87b5bd.step"
+            ),
+            "yhd-service-partfiltering.oss-cn-guangzhou.aliyuncs.com",
+        )
+        self.assertEqual(
+            api_server._check_url("http://10.5.6.10:8080/bucket/part.step?X-Amz-Signature=abc"),
+            "10.5.6.10",
+        )
+        self.assertEqual(
+            api_server._check_url("http://files.corp.local/part.step"),
+            "files.corp.local",
+        )
 
     def test_stepurl_scheme_and_userinfo_are_400(self):
         for url in ("file:///D:/secret.step", "ftp://127.0.0.1/part.step",
@@ -514,15 +483,13 @@ class ApiServerTest(unittest.TestCase):
         task_dir = os.path.join(self._tmp.name, job_id)
         self.assertEqual([n for n in os.listdir(task_dir) if n.startswith(".tmp-fetch-")], [])
 
-    def test_stepurl_redirect_off_the_allowlist_is_refused(self):
-        _StepHost.location = "http://169.254.169.254/latest/meta-data/"
+    def test_stepurl_redirect_with_userinfo_is_refused(self):
+        _StepHost.location = "http://user:pw@127.0.0.1/part.step"
         status, data = self._submit(("stepUrl", None, f"{self._url_base}/part.step".encode(), None))
         self.assertEqual(status, 202)
         job = self._poll(json.loads(data)["jobId"])
         self.assertEqual(job["status"], "failed")
-        self.assertIn("url_host_not_allowed", job["error"])
-        self.assertEqual([s for s in _StepHost.seen if "meta-data" in s], [],
-                         "the redirect target must never be followed")
+        self.assertIn("url_userinfo_not_allowed", job["error"])
 
     def test_stepurl_query_is_redacted_in_the_persisted_record(self):
         secret = "SECRET-SIGNATURE-abc123"

@@ -22,13 +22,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = "http://127.0.0.1:8420/api/v1/jobs"
 
 
-def api_key():
-    for p in (os.path.join(ROOT, "secrets", "api.key"),):
-        if os.path.isfile(p):
-            return open(p, "r", encoding="utf-8").read().strip()
-    raise SystemExit("api key not found")
-
-
 def multipart(step_name: str, data: bytes) -> tuple[str, bytes]:
     boundary = "----sim" + uuid.uuid4().hex
     part = (
@@ -39,22 +32,21 @@ def multipart(step_name: str, data: bytes) -> tuple[str, bytes]:
     return f"multipart/form-data; boundary={boundary}", part
 
 
-def upload_one(path: str, key: str):
+def upload_one(path: str):
     t0 = time.perf_counter()
     body = open(path, "rb").read()
     ctype, payload = multipart(os.path.basename(path), body)
     req = urllib.request.Request(
         API, data=payload, method="POST",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": ctype},
+        headers={"Content-Type": ctype},
     )
     with urllib.request.urlopen(req, timeout=120) as resp:
         job = json.loads(resp.read().decode("utf-8"))
     return job["jobId"], t0, time.perf_counter()
 
 
-def job_state(job_id: str, key: str):
-    req = urllib.request.Request(
-        f"{API}/{job_id}", headers={"Authorization": f"Bearer {key}"})
+def job_state(job_id: str):
+    req = urllib.request.Request(f"{API}/{job_id}")
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -63,7 +55,6 @@ def main(argv):
     target = os.path.abspath(argv[1]) if len(argv) > 1 else os.path.join(ROOT, "samples", "100")
     concurrency = int(argv[2]) if len(argv) > 2 else 20
     limit = int(argv[3]) if len(argv) > 3 else 10**9
-    key = api_key()
     files = sorted({p for pat in ("*.step", "*.STEP", "*.stp")
                     for p in glob.glob(os.path.join(target, pat))})[:limit]
     if not files:
@@ -73,7 +64,7 @@ def main(argv):
 
     t0 = time.perf_counter()
     with ThreadPoolExecutor(concurrency) as pool:
-        uploads = list(pool.map(lambda p: upload_one(p, key), files))
+        uploads = list(pool.map(upload_one, files))
     t_uploaded = time.perf_counter()
     job_ids = [u[0] for u in uploads]
     print(f"阶段1 上传: 全部 202 于 {t_uploaded - t0:.2f}s "
@@ -87,7 +78,7 @@ def main(argv):
         time.sleep(0.4)
         for jid in list(pending):
             try:
-                d = job_state(jid, key)
+                d = job_state(jid)
             except Exception:
                 continue
             if d.get("status") == "landed" and jid not in landed_t:

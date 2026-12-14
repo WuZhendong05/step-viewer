@@ -38,7 +38,6 @@ PYPI_INDEX="${PYPI_INDEX:-https://mirrors.aliyun.com/pypi/simple/}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 VIEWER_PORT="${VIEWER_PORT:-3245}"
 API_PORT="${API_PORT:-8420}"
-URL_ALLOW_HOSTS="${URL_ALLOW_HOSTS:-*.aliyuncs.com}"
 
 DO_SELFTEST=0
 SKIP_DEPS=0
@@ -97,7 +96,6 @@ ${C_STEP}step-viewer 部署参数${C_RESET}
   viewerUrl host  : $VIEWER_HOST   （业务系统必须能访问到这个地址）
   cpu / mem       : ${CPU_N} core / $((MEM_KB/1024)) MB
   cad workers     : $CAD_WORKERS  (prewarm $PREWARM_WORKERS)
-  stepUrl 白名单  : ${URL_ALLOW_HOSTS:-<空=禁用>}
 EOF
 
 # ------------------------------------------------------------------- 1. 系统 ---
@@ -320,7 +318,6 @@ step 8/8 "systemd 单元 + 启动"
 APP_DIR="$APP_DIR" CAD_PY="$VENV_DIR/bin/python" NODE_BIN="$(command -v node)" \
 VIEWER_HOST="$VIEWER_HOST" VIEWER_PORT="$VIEWER_PORT" API_PORT="$API_PORT" \
 CAD_WORKERS="$CAD_WORKERS" PREWARM_WORKERS="$PREWARM_WORKERS" \
-URL_ALLOW_HOSTS="$URL_ALLOW_HOSTS" \
 bash "$APP_DIR/tools/deploy/setup-systemd.sh"
 
 # 冷启动要跑一次 OCP import 校验（默认预算 90s），别急着判失败
@@ -336,13 +333,12 @@ wait_http() {
 wait_http "http://127.0.0.1:$VIEWER_PORT/__cad/server" "viewer :$VIEWER_PORT" 180 || true
 wait_http "http://127.0.0.1:$API_PORT/healthz" "upload api :$API_PORT" 60 || true
 
-KEY=$(cat "$APP_DIR/secrets/api.key" 2>/dev/null || echo '')
 cat <<EOF
 
 ${C_OK}部署完成${C_RESET}
   查看器    : http://$VIEWER_HOST:$VIEWER_PORT/
+  资产 API  : http://$VIEWER_HOST:$API_PORT/api/v1/assets
   上传 API  : http://$VIEWER_HOST:$API_PORT/api/v1/jobs
-  API key   : $KEY
   日志      : $APP_DIR/logs/{viewer,api}.log / *.err.log
   服务管理  : systemctl restart step-viewer step-upload-api
               （⚠️ api 单元 Requires=viewer，重启 viewer 会连带停 api，两个一起 restart）
@@ -370,15 +366,14 @@ export_step(part, str(out))
 print("  step file:", out, out.stat().st_size, "bytes")
 PY
   RESP=$(curl -fsS -m 120 -X POST "http://127.0.0.1:$API_PORT/api/v1/jobs" \
-    -H "Authorization: Bearer $KEY" \
     -F "step=@$TMPT/selftest-part.STEP" \
-    -F "stepName=selftest-part.STEP") || die "POST 失败（API 没起来 / key 不对）"
+    -F "stepName=selftest-part.STEP") || die "POST 失败（API 没起来）"
   echo "  POST -> $RESP"
   JOB=$(printf '%s' "$RESP" | "$VENV_DIR/bin/python" -c 'import sys,json;print(json.load(sys.stdin).get("jobId",""))')
   [ -n "$JOB" ] || die "响应里没有 jobId"
   PASSED=0
   for i in $(seq 1 40); do
-    J=$(curl -fsS -m 10 "http://127.0.0.1:$API_PORT/api/v1/jobs/$JOB" -H "Authorization: Bearer $KEY")
+    J=$(curl -fsS -m 10 "http://127.0.0.1:$API_PORT/api/v1/jobs/$JOB")
     IFS='|' read -r STATUS PREWARM VURL ERRMSG <<<"$(printf '%s' "$J" | "$VENV_DIR/bin/python" -c '
 import sys, json
 d = json.load(sys.stdin)

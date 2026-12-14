@@ -23,7 +23,6 @@ from server_py import cache_store  # noqa: E402
 from server_py import object_store  # noqa: E402
 from server_py import scanner  # noqa: E402
 
-API_KEY = "assets-test-key"
 STEP_DOC = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n"
 STEP_SHA = hashlib.sha256(STEP_DOC).hexdigest()
 
@@ -189,26 +188,22 @@ class AssetsApiTest(unittest.TestCase):
         self._saved_ctx = {
             k: getattr(api_server._Ctx, k)
             for k in (
-                "api_key",
                 "viewer_host",
                 "viewer_port",
                 "viewer_base_url",
                 "prewarm",
                 "prewarm_url",
                 "prewarm_executor",
-                "url_allow_rules",
                 "object_store",
                 "asset_store",
             )
         }
-        api_server._Ctx.api_key = API_KEY
         api_server._Ctx.viewer_host = "127.0.0.1"
         api_server._Ctx.viewer_port = self.viewer_port
         api_server._Ctx.viewer_base_url = ""
         api_server._Ctx.prewarm = True
         api_server._Ctx.prewarm_url = f"http://127.0.0.1:{self.viewer_port}"
         api_server._Ctx.prewarm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-        api_server._Ctx.url_allow_rules = api_server.parse_allow_rules("127.0.0.1/32")
         api_server._Ctx.object_store = self.obj_store
         api_server._Ctx.asset_store = self.store
 
@@ -232,9 +227,7 @@ class AssetsApiTest(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def _req(self, method: str, path: str, body: bytes | None = None, headers: dict | None = None):
-        hdrs = {"Authorization": f"Bearer {API_KEY}"}
-        if headers:
-            hdrs.update(headers)
+        hdrs = dict(headers or {})
         conn = http.client.HTTPConnection("127.0.0.1", self.api_port, timeout=10)
         try:
             conn.request(method, path, body=body, headers=hdrs)

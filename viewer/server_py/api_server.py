@@ -1,58 +1,16 @@
-"""Standalone authenticated HTTP API for landing CAD uploads from a business system.
+"""Standalone HTTP API for landing CAD uploads from internal business systems.
 
-The CAD Viewer backend (``server_py.server``) is a loopback-bound, UNAUTHENTICATED,
-single-user local viewer — it must not be exposed beyond localhost. This separate
-process is the safe outward-facing entry point: a small REST surface an external
-business system can call to land a STEP file (+ optional feature-recognition JSON)
-and receive back a ready-to-open Viewer URL. It never touches the viewer server's
-own routes or its ``dist/``; the only shared state is the ``uploads/`` root, so a
-landed task can be opened by the viewer (default port 3245) immediately.
+The CAD Viewer backend (``server_py.server``) serves the viewer frontend and
+render endpoints. This separate process exposes the REST surface internal
+business systems call to ingest STEP files (+ optional feature-recognition JSON)
+into OSS assets (``/api/v1/assets``) or local job directories (``/api/v1/jobs``)
+and obtain ready-to-open Viewer URLs.
 
-Task model (asynchronous)
-    POST /api/v1/jobs           202 {jobId, status:"received"}
-        multipart/form-data fields:
-            step      (file, required)    .step/.stp
-            stepUrl   (text, required)    http(s) URL of the file — EXACTLY ONE of
-                                          ``step`` / ``stepUrl`` may be given; both
-                                          or neither is a 400 naming which was wrong
-            stepName  (text, optional)    land under this name (needed when the URL
-                                          carries no .step/.stp file name)
-            features  (text, optional)    feature-recognition JSON string
-        A worker thread lands the files under ``uploads/<jobId>/`` and flips the
-        job to ``landed`` (with ``result.viewerUrl``) or ``failed``. With
-        ``stepUrl`` the worker downloads first, so the job passes through
-        ``fetching``.
-    GET  /api/v1/jobs/{jobId}   200 {jobId, status, result?}
-        status: received -> fetching? -> landed | failed
-    GET  /healthz               200 {"ok": true}
+Auth & URL fetching (intranet deployment)
+    No API key authentication or stepUrl host allow-list is enforced. Any
+    well-formed http(s) stepUrl (without embedded userinfo) is accepted.
 
-Auth
-    Every /api/v1/* request requires ``Authorization: Bearer <key>`` (or
-    ``X-API-Key: <key>``). The key comes from ``--api-key`` / $VIEWER_API_KEY and
-    is REQUIRED — the server refuses to run without one.
-
-Outbound URL fetching (stepUrl)
-    ``stepUrl`` turns this server into a client of the caller's file host, so it is
-    gated by an explicit allow-list (``--url-allow-hosts`` / $VIEWER_URL_ALLOW_HOSTS,
-    host-suffix or CIDR entries). An EMPTY list rejects every stepUrl — the feature
-    is off unless an operator turns it on. Unconditionally rejected regardless of
-    the allow-list: non-http(s) schemes (``file://`` would be arbitrary file read),
-    URLs carrying userinfo, and link-local targets (cloud metadata).
-
-Advertised viewer URL
-    The returned ``result.viewerUrl`` points at the CAD Viewer (default
-    http://127.0.0.1:3245). Use --viewer-host/--viewer-port (or
-    --viewer-base-url for a full origin) so the business system can actually
-    reach it. ``landed`` means "files on disk + URL openable"; GLB/topology
-    artifacts are generated lazily by the viewer on first open.
-
-Job records live in memory only (this process). The landed files under
-``uploads/<jobId>/`` persist on disk regardless of restarts. A stepUrl is stored
-REDACTED (scheme://host/path) because the query string of a signed URL is a
-credential and job.json is written to disk.
-
-Run: python -m server_py.api_server --api-key <key> [--port 8420] [--host 0.0.0.0]
-     [--url-allow-hosts "*.aliyuncs.com,10.20.0.0/16"]
+Run: python -m server_py.api_server [--port 8420] [--host 0.0.0.0]
 """
 
 from __future__ import annotations
@@ -61,8 +19,6 @@ import argparse
 import concurrent.futures
 import email
 import email.policy
-import hmac
-import ipaddress
 import json
 import os
 import re
@@ -103,12 +59,6 @@ DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
 DEFAULT_URL_TIMEOUT = 60
 _URL_CHUNK_BYTES = 64 * 1024
 _URL_HEAD_TIMEOUT = 15
-# Link-local is where the cloud metadata service lives; no CAD file host is ever
-# there, so it stays blocked even if an operator allow-lists the whole internet.
-_URL_BLOCKED_NETWORKS = (
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("0.0.0.0/8"),
-)
 
 _JOB_RE = re.compile(r"^/api/v1/jobs/([^/]+)$")
 # "attach features later": POST the raw feature-recognition JSON to an existing job.
@@ -120,7 +70,6 @@ _MAX_BATCH_STATUS_KEYS = 500
 
 
 class _Ctx:
-    api_key = ""
     host = "0.0.0.0"
     port = DEFAULT_API_PORT
     viewer_host = server_info_mod.DEFAULT_VIEWER_HOST
@@ -132,7 +81,6 @@ class _Ctx:
     prewarm_url = ""
     prewarm_timeout = 300
     prewarm_executor = None
-    url_allow_rules: list = []
     url_timeout = DEFAULT_URL_TIMEOUT
     object_store = None
     asset_store = None
@@ -430,34 +378,6 @@ class _UrlFetchError(Exception):
         super().__init__(f"{code}: {detail}" if detail else code)
 
 
-def parse_allow_rules(spec: str) -> list:
-    """Parse ``--url-allow-hosts``: comma-separated host suffixes, exact hosts, or CIDRs.
-
-    ``*.aliyuncs.com`` also matches the bare ``aliyuncs.com`` — fewer surprises for
-    whoever operates this than a strict subdomain-only reading.
-    """
-    rules: list = []
-    for raw in str(spec or "").split(","):
-        item = raw.strip()
-        if not item:
-            continue
-        if "/" in item:
-            try:
-                rules.append(("cidr", ipaddress.ip_network(item, strict=False)))
-            except ValueError as exc:
-                raise ValueError(f"invalid CIDR in --url-allow-hosts: {item} ({exc})") from None
-            continue
-        host = item.lstrip("*").lstrip(".").lower().rstrip(".")
-        if host:
-            rules.append(("host", host))
-    return rules
-
-
-def _host_rule_match(host: str, rule: str) -> bool:
-    host = host.lower().rstrip(".")
-    return host == rule or host.endswith("." + rule)
-
-
 def _redact_url(url: str) -> str:
     """Keep scheme/host/path, drop userinfo and query.
 
@@ -478,18 +398,7 @@ def _redact_url(url: str) -> str:
 
 
 def _check_url(url: str) -> str:
-    """Validate a stepUrl and return its hostname, or raise ``_UrlFetchError``.
-
-    Gates, in order: the feature must be enabled at all, scheme must be http(s),
-    no embedded credentials, then the allow-list (host rules win outright; CIDR
-    rules require EVERY resolved address to be inside one, which is what closes the
-    DNS-rebinding hole).
-    """
-    rules = _Ctx.url_allow_rules
-    if not rules:
-        raise _UrlFetchError("url_fetch_disabled",
-                             "this server does not accept file URLs "
-                             "(start it with --url-allow-hosts to enable stepUrl)")
+    """Validate basic stepUrl syntax (http/https, non-empty host, no userinfo)."""
     try:
         parts = urlsplit(str(url or "").strip())
     except ValueError:
@@ -504,39 +413,11 @@ def _check_url(url: str) -> str:
     host = (parts.hostname or "").lower()
     if not host:
         raise _UrlFetchError("url_invalid", "the URL has no host")
-    if any(_host_rule_match(host, rule) for kind, rule in rules if kind == "host"):
-        return host
-
-    cidrs = [rule for kind, rule in rules if kind == "cidr"]
-    if not cidrs:
-        raise _UrlFetchError("url_host_not_allowed",
-                             f"{_redact_url(url)} is not on the allow-list")
-    try:
-        infos = socket.getaddrinfo(
-            host, parts.port or (443 if scheme == "https" else 80), proto=socket.IPPROTO_TCP,
-        )
-    except (socket.gaierror, OSError):
-        raise _UrlFetchError("url_dns_failed", f"cannot resolve {host}") from None
-    addresses = {info[4][0] for info in infos}
-    if not addresses:
-        raise _UrlFetchError("url_dns_failed", f"cannot resolve {host}")
-    for addr in addresses:
-        try:
-            ip = ipaddress.ip_address(addr.split("%", 1)[0])
-        except ValueError:
-            raise _UrlFetchError("url_invalid", f"unparseable address for {host}") from None
-        if any(ip in blocked for blocked in _URL_BLOCKED_NETWORKS):
-            raise _UrlFetchError("url_host_not_allowed",
-                                 f"{host} resolves to a blocked address")
-        if not any(ip in net for net in cidrs):
-            raise _UrlFetchError("url_host_not_allowed",
-                                 f"{host} ({addr}) is not inside any allowed CIDR")
     return host
 
 
 class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Re-validate every redirect hop, so an allow-listed host cannot bounce the
-    request onto an internal target after the first check has passed."""
+    """Re-validate redirect hop syntax and cap redirect depth."""
 
     max_redirections = 3
 
@@ -987,31 +868,6 @@ class Handler(BaseHTTPRequestHandler):
             raise _TooLargeError(f"request body exceeds {_Ctx.max_upload_bytes} bytes")
         return self.rfile.read(length) if length else b""
 
-    def _authorized(self) -> bool:
-        expected = _Ctx.api_key
-        if not expected:
-            return True
-        auth = self.headers.get("authorization", "")
-        if auth.lower().startswith("bearer "):
-            token = auth[7:].strip()
-            if token and hmac.compare_digest(token, expected):
-                return True
-        header_key = self.headers.get("x-api-key", "")
-        return bool(header_key) and hmac.compare_digest(header_key, expected)
-
-    def _require_auth(self) -> bool:
-        if self._authorized():
-            return True
-        body = b'{"error":"Unauthorized"}'
-        self.send_response(401)
-        self.send_header("www-authenticate", "Bearer")
-        self.send_header("content-type", "application/json; charset=utf-8")
-        self.send_header("cache-control", "no-store")
-        self.send_header("content-length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-        return False
-
     # --- routes ---
     def do_GET(self):
         try:
@@ -1033,16 +889,14 @@ class Handler(BaseHTTPRequestHandler):
                         "PUT  /api/v1/assets/{key}/features[/{scope}]   (raw feature JSON body)",
                         "GET  /healthz",
                     ],
-                    "auth": "Authorization: Bearer <api-key>",
+                    "auth": "none",
                     "statuses": ["received", "fetching", "landed", "failed"],
-                    "urlFetch": "enabled" if _Ctx.url_allow_rules else "disabled",
+                    "urlFetch": "enabled",
                     "ossAssets": "enabled" if _get_object_store() is not None else "disabled",
                 })
                 return
             asset_match = _ASSET_RE.match(parts.path)
             if asset_match:
-                if not self._require_auth():
-                    return
                 self._handle_get_asset(
                     unquote(asset_match.group(1)),
                     verbose=_is_verbose_query(parts.query),
@@ -1050,8 +904,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             match = _JOB_RE.match(parts.path)
             if match:
-                if not self._require_auth():
-                    return
                 job = _JOBS.get(match.group(1))
                 if job is None:
                     self._send_json(404, {"error": "job not found"})
@@ -1402,8 +1254,6 @@ class Handler(BaseHTTPRequestHandler):
             parts = urlsplit(self.path)
             feat_match = _ASSET_FEATURES_RE.match(parts.path)
             if feat_match:
-                if not self._require_auth():
-                    return
                 self._handle_put_asset_features(
                     unquote(feat_match.group(1)),
                     unquote(feat_match.group(2)) if feat_match.group(2) else None,
@@ -1425,19 +1275,13 @@ class Handler(BaseHTTPRequestHandler):
             parts = urlsplit(self.path)
             verbose = _is_verbose_query(parts.query)
             if parts.path == "/api/v1/assets":
-                if not self._require_auth():
-                    return
                 self._handle_create_asset(verbose=verbose)
                 return
             if parts.path == "/api/v1/assets/batch-status":
-                if not self._require_auth():
-                    return
                 self._handle_batch_asset_status(verbose=verbose)
                 return
             feat_match = _ASSET_FEATURES_RE.match(parts.path)
             if feat_match:
-                if not self._require_auth():
-                    return
                 self._handle_put_asset_features(
                     unquote(feat_match.group(1)),
                     unquote(feat_match.group(2)) if feat_match.group(2) else None,
@@ -1446,14 +1290,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             match = _JOB_FEATURES_RE.match(parts.path)
             if match:
-                if not self._require_auth():
-                    return
                 self._handle_attach_features(match.group(1))
                 return
             if parts.path != "/api/v1/jobs":
                 self._send_json(404, {"error": "not found"})
-                return
-            if not self._require_auth():
                 return
             body = self._read_body()
             fields = _parse_multipart_form(body, self.headers.get("content-type", ""))
@@ -1507,16 +1347,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Standalone authenticated CAD upload API for external business systems",
+        description="Standalone CAD upload API for internal business systems",
     )
     parser.add_argument("--port", type=int, default=DEFAULT_API_PORT)
     parser.add_argument("--host", default="0.0.0.0", help="address to bind (default 0.0.0.0)")
-    parser.add_argument("--api-key", default=None,
-                        help="API key (or $VIEWER_API_KEY). REQUIRED unless --api-key-file is used.")
-    parser.add_argument("--api-key-file", default="",
-                        help="path to a file whose first line is the API key (avoids exposing it "
-                             "on the command line; or $VIEWER_API_KEY_FILE). Takes precedence over "
-                             "--api-key only when --api-key is empty.")
     parser.add_argument("--upload-root", default="", help="uploads root (default: <project>/uploads)")
     parser.add_argument("--viewer-host", default=server_info_mod.DEFAULT_VIEWER_HOST)
     parser.add_argument("--viewer-port", type=int, default=server_info_mod.DEFAULT_VIEWER_PORT)
@@ -1524,13 +1358,6 @@ def main(argv=None):
                         help="full advertised viewer origin, e.g. http://192.168.1.10:3245")
     parser.add_argument("--max-upload-bytes", type=int, default=DEFAULT_MAX_UPLOAD_BYTES,
                         help="cap for a request body AND for a stepUrl download (default 100 MiB)")
-    parser.add_argument("--url-allow-hosts",
-                        default=os.environ.get("VIEWER_URL_ALLOW_HOSTS", ""),
-                        help="comma-separated host suffixes / exact hosts / CIDRs that a stepUrl "
-                             "may point at, e.g. \"*.aliyuncs.com,10.20.0.0/16\" (or "
-                             "$VIEWER_URL_ALLOW_HOSTS). EMPTY is the default and rejects every "
-                             "stepUrl: the URL upload path stays OFF until an operator enables "
-                             "it, because it makes this server fetch from a caller-chosen host.")
     parser.add_argument("--url-timeout", type=int,
                         default=int(os.environ.get("VIEWER_URL_TIMEOUT", str(DEFAULT_URL_TIMEOUT))),
                         help="per stepUrl download timeout in seconds, connect + total "
@@ -1552,45 +1379,16 @@ def main(argv=None):
                         help="optional path to OSS JSON config (default: auto-discover secrets/oss.json)")
     args = parser.parse_args(argv)
 
-    # API key resolution precedence:
-    #   --api-key  >  --api-key-file  >  $VIEWER_API_KEY  >  $VIEWER_API_KEY_FILE
-    def _read_key_file(path: str) -> str:
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                text = handle.read().strip()
-        except OSError as exc:
-            print(f"api_server could not read api key file {path}: {exc}", file=sys.stderr)
-            return ""
-        return text.splitlines()[0].strip() if text else ""
-
-    api_key = str(args.api_key).strip() if args.api_key is not None else ""
-    if not api_key and args.api_key_file:
-        api_key = _read_key_file(args.api_key_file)
-    if not api_key:
-        api_key = os.environ.get("VIEWER_API_KEY", "").strip()
-    if not api_key and os.environ.get("VIEWER_API_KEY_FILE", "").strip():
-        api_key = _read_key_file(os.environ.get("VIEWER_API_KEY_FILE", "").strip())
-    if not api_key:
-        print("api_server requires an API key: pass --api-key <key> / --api-key-file <file> "
-              "/ $VIEWER_API_KEY / $VIEWER_API_KEY_FILE", file=sys.stderr)
-        return 1
-
     if args.upload_root:
         os.environ.setdefault("VIEWER_UPLOAD_ROOT", args.upload_root)
     upload_root = backend_mod._link_upload_root()
 
-    _Ctx.api_key = api_key
     _Ctx.host = args.host
     _Ctx.port = server_info_mod.normalize_viewer_port(args.port, fallback=DEFAULT_API_PORT)
     _Ctx.viewer_host = args.viewer_host
     _Ctx.viewer_port = server_info_mod.normalize_viewer_port(args.viewer_port)
     _Ctx.viewer_base_url = (args.viewer_base_url or "").strip()
     _Ctx.max_upload_bytes = max(1, int(args.max_upload_bytes))
-    try:
-        _Ctx.url_allow_rules = parse_allow_rules(args.url_allow_hosts)
-    except ValueError as exc:
-        print(f"api_server: {exc}", file=sys.stderr)
-        return 1
     _Ctx.url_timeout = max(1, int(args.url_timeout))
     _Ctx.debug = bool(args.debug)
     _Ctx.prewarm = bool(args.prewarm)
@@ -1645,18 +1443,12 @@ def main(argv=None):
         threading.Thread(target=_prune_loop, name="cad-glb-cache-pruner", daemon=True).start()
 
     _start_optional_cache_pruner()
-    print(f"CAD upload API listening on http://{args.host}:{_Ctx.port}/ (auth: on)")
+    print(f"CAD upload API listening on http://{args.host}:{_Ctx.port}/ (auth: off)")
     print(f"  uploads root: {upload_root}")
     print(f"  returned viewer URLs will advertise: {viewer_url}")
     print(f"  prewarm: {'on -> ' + _Ctx.prewarm_url if _Ctx.prewarm else 'off (lazy only)'}")
-    if _Ctx.url_allow_rules:
-        allowed = ", ".join(
-            (f"*.{rule}" if kind == "host" else str(rule)) for kind, rule in _Ctx.url_allow_rules
-        )
-        print(f"  stepUrl fetch: on -> {allowed} (timeout {_Ctx.url_timeout}s, "
-              f"max {_Ctx.max_upload_bytes} bytes)")
-    else:
-        print("  stepUrl fetch: OFF (no --url-allow-hosts) — 'stepUrl' requests get 400")
+    print(f"  stepUrl fetch: on (any http/https, timeout {_Ctx.url_timeout}s, "
+          f"max {_Ctx.max_upload_bytes} bytes)")
 
     def _request_shutdown(signum, _frame):
         # httpd.shutdown() must run off the serve_forever thread (it blocks until
