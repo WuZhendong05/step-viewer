@@ -251,6 +251,73 @@ class ObjectStoreTest(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
+    def test_keep_alive_reuses_single_tcp_connection(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        accepted_conns = 0
+
+        class _KeepAliveHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            store_map: dict[str, bytes] = {}
+
+            def setup(self):
+                nonlocal accepted_conns
+                accepted_conns += 1
+                super().setup()
+
+            def log_message(self, *args):
+                pass
+
+            def do_PUT(self):
+                n = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(n) if n else b""
+                self.store_map[self.path] = body
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+
+            def do_GET(self):
+                body = self.store_map.get(self.path, b"")
+                self.send_response(200 if self.path in self.store_map else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def do_HEAD(self):
+                self.send_response(200 if self.path in self.store_map else 404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _KeepAliveHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            cfg = object_store.OssConfig(
+                bucket="bkt",
+                endpoint=f"http://127.0.0.1:{port}",
+                access_key_id="ak",
+                access_key_secret="sk",
+                prefix="ka",
+            )
+            store = object_store.OssObjectStore(cfg)
+            k = store.object_key("p", "a.bin")
+            store.put_bytes(k, b"payload-1")
+            self.assertTrue(store.exists(k))
+            self.assertEqual(store.get_bytes(k), b"payload-1")
+            store.put_bytes(k, b"payload-2")
+            self.assertEqual(store.get_bytes(k), b"payload-2")
+            # All 5 requests on the same thread reused 1 TCP connection.
+            self.assertEqual(accepted_conns, 1)
+            store._drop_conn()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,16 +20,16 @@ import email.utils
 import gzip
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
+import ssl
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 _ASSET_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 _SCHEMA_TAG_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
@@ -250,6 +250,42 @@ class OssObjectStore:
     def __init__(self, config: OssConfig, *, max_retries: int = 3):
         self.config = config
         self.max_retries = max(1, int(max_retries))
+        self._local = threading.local()
+        self._ssl_ctx = ssl.create_default_context()
+
+    def _get_conn(self, scheme: str, host: str, port: int) -> tuple[http.client.HTTPConnection, bool]:
+        key = (scheme, host, port)
+        cached_key = getattr(self._local, "conn_key", None)
+        conn = getattr(self._local, "conn", None)
+        if conn is not None and cached_key == key and conn.sock is not None:
+            return conn, True
+        self._drop_conn()
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(
+                host,
+                port,
+                timeout=self.config.timeout_seconds,
+                context=self._ssl_ctx,
+            )
+        else:
+            conn = http.client.HTTPConnection(
+                host,
+                port,
+                timeout=self.config.timeout_seconds,
+            )
+        self._local.conn_key = key
+        self._local.conn = conn
+        return conn, False
+
+    def _drop_conn(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        self._local.conn_key = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     @property
     def public_base_url(self) -> str:
@@ -353,54 +389,80 @@ class OssObjectStore:
         allow_404: bool = False,
     ) -> tuple[int, dict[str, str], bytes]:
         url = self._object_url(object_key, use_public=False)
+        parsed = urllib.parse.urlsplit(url)
+        scheme = (parsed.scheme or "https").lower()
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path_and_query = parsed.path or "/"
+        if parsed.query:
+            path_and_query = f"{path_and_query}?{parsed.query}"
+
+        method_upper = method.upper()
         content_md5 = ""
         if data is not None:
             content_md5 = base64.b64encode(hashlib.md5(data).digest()).decode("ascii")
 
         last_exc: Exception | None = None
-        for attempt in range(self.max_retries):
+        stale_reconnected = False
+        attempt = 0
+        while attempt < self.max_retries:
             headers = self._sign_headers(
-                method,
+                method_upper,
                 object_key,
                 content_md5=content_md5,
                 content_type=content_type,
                 extra_headers=extra_headers,
             )
-            req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+            headers["Host"] = parsed.netloc
+            headers["Connection"] = "keep-alive"
+            if data is not None:
+                headers["Content-Length"] = str(len(data))
+            elif method_upper in ("PUT", "POST"):
+                headers["Content-Length"] = "0"
+
+            conn, reused = self._get_conn(scheme, host, port)
             try:
-                with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
-                    status = int(getattr(resp, "status", resp.getcode()))
-                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                    body = b"" if method.upper() == "HEAD" else resp.read()
-                    return status, resp_headers, body
-            except urllib.error.HTTPError as exc:
-                status = int(exc.code)
-                err_body = ""
-                try:
-                    err_body = exc.read().decode("utf-8", errors="replace")[:500]
-                except Exception:
-                    pass
-                if allow_404 and status == 404:
-                    return 404, {}, b""
-                if 500 <= status < 600 and attempt + 1 < self.max_retries:
-                    last_exc = OssError(
-                        f"OSS {method} {object_key} failed with HTTP {status}",
-                        status=status,
-                        body=err_body,
-                    )
-                    time.sleep(0.2 * (attempt + 1))
+                conn.request(method_upper, path_and_query, body=data, headers=headers)
+                resp = conn.getresponse()
+                status = int(resp.status)
+                resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+                body = resp.read()
+                if method_upper == "HEAD":
+                    body = b""
+                if resp.will_close or resp_headers.get("connection", "").lower() == "close":
+                    self._drop_conn()
+            except (http.client.HTTPException, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+                self._drop_conn()
+                # Reused keep-alive socket may have been closed while idle; reconnect immediately once.
+                if reused and not stale_reconnected:
+                    stale_reconnected = True
                     continue
-                raise OssError(
-                    f"OSS {method} {object_key} failed with HTTP {status}: {err_body}",
-                    status=status,
-                    body=err_body,
-                ) from exc
-            except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError) as exc:
                 last_exc = exc
                 if attempt + 1 < self.max_retries:
                     time.sleep(0.2 * (attempt + 1))
+                    attempt += 1
                     continue
                 raise OssError(f"OSS {method} {object_key} network error: {exc}") from exc
+
+            if 200 <= status < 300:
+                return status, resp_headers, body
+            if allow_404 and status == 404:
+                return 404, {}, b""
+            err_body = body.decode("utf-8", errors="replace")[:500]
+            if 500 <= status < 600 and attempt + 1 < self.max_retries:
+                last_exc = OssError(
+                    f"OSS {method} {object_key} failed with HTTP {status}",
+                    status=status,
+                    body=err_body,
+                )
+                time.sleep(0.2 * (attempt + 1))
+                attempt += 1
+                continue
+            raise OssError(
+                f"OSS {method} {object_key} failed with HTTP {status}: {err_body}",
+                status=status,
+                body=err_body,
+            )
 
         raise OssError(f"OSS {method} {object_key} failed after retries: {last_exc}")
 

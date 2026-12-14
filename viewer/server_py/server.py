@@ -643,11 +643,13 @@ class Handler(BaseHTTPRequestHandler):
         priority = 1 if q.get("priority", "") == "prewarm" else 0
         claim = q.get("claim", "") == "1"
         file_name = q.get("fileName", "")
+        local_step_path = q.get("localStepPath", "")
         res = asset_pipeline.ensure_asset_package(
             key,
             obj_store=obj_store,
             store=store,
             file_name=file_name,
+            local_step_path=local_step_path,
             priority=priority,
             claim=claim,
             runner=_Ctx.asset_build_runner,

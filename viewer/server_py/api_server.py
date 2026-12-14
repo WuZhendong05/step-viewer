@@ -628,24 +628,34 @@ def _asset_payload(
     return payload
 
 
+def _is_local_viewer_url(url: str) -> bool:
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _trigger_asset_build(
     asset_key: str,
     *,
     file_name: str = "",
+    local_step_path: str = "",
     priority: str = "prewarm",
 ) -> dict:
     """Trigger the viewer server's warm worker pool to build and upload the asset."""
     store = _get_asset_store()
     schema_tag = cache_store._schema_tag()
     base = _Ctx.prewarm_url or f"http://{_viewer_authority()}"
-    qs = url_search_params_encode(
-        [
-            ("key", asset_key),
-            ("claim", "1"),
-            ("priority", priority),
-            ("fileName", file_name),
-        ]
-    )
+    params = [
+        ("key", asset_key),
+        ("claim", "1"),
+        ("priority", priority),
+        ("fileName", file_name),
+    ]
+    if local_step_path:
+        params.append(("localStepPath", local_step_path))
+    qs = url_search_params_encode(params)
     url = f"{base}/__cad/asset-ensure?{qs}"
     req = urllib.request.Request(url, data=b"{}", method="POST")
     req.add_header("Content-Type", "application/json")
@@ -696,6 +706,9 @@ def _trigger_asset_build(
             error_msg=str(exc),
         )
         return {"ok": False, "key": asset_key, "status": "failed", "error": str(exc)}
+    finally:
+        if local_step_path:
+            asset_pipeline.cleanup_handoff_step(local_step_path)
 
 
 def _prewarm_payload_ok(payload) -> bool:
@@ -1237,8 +1250,17 @@ class Handler(BaseHTTPRequestHandler):
             step_bytes=len(step_bytes),
         )
 
+        prewarm_base = _Ctx.prewarm_url or f"http://{_viewer_authority()}"
+        can_handoff = _is_local_viewer_url(prewarm_base)
+
         if wait_for_build:
-            build_res = _trigger_asset_build(asset_key, file_name=file_name, priority="interactive")
+            handoff_path = asset_pipeline.stage_handoff_step(asset_key, step_bytes) if can_handoff else ""
+            build_res = _trigger_asset_build(
+                asset_key,
+                file_name=file_name,
+                local_step_path=handoff_path,
+                priority="interactive",
+            )
             latest = store.get(asset_key) or rec
             if build_res.get("ok") and build_res.get("status") == "ready":
                 _send_asset(200, latest, dedup=False, features_url=features_url)
@@ -1254,7 +1276,14 @@ class Handler(BaseHTTPRequestHandler):
 
         executor = _Ctx.prewarm_executor
         if _Ctx.prewarm and executor is not None and not already_building:
-            executor.submit(_trigger_asset_build, asset_key, file_name=file_name, priority="prewarm")
+            handoff_path = asset_pipeline.stage_handoff_step(asset_key, step_bytes) if can_handoff else ""
+            executor.submit(
+                _trigger_asset_build,
+                asset_key,
+                file_name=file_name,
+                local_step_path=handoff_path,
+                priority="prewarm",
+            )
 
         _send_asset(202, rec, dedup=False, features_url=features_url)
 

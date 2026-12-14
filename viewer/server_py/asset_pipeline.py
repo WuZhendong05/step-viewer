@@ -12,6 +12,7 @@ deleted immediately after upload to OSS (zero local disk accumulation).
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import tempfile
 import time
@@ -27,6 +28,66 @@ from . import timing as timing_mod
 
 def current_schema_tag() -> str:
     return cache_store._schema_tag()
+
+
+def handoff_dir() -> str:
+    return os.path.join(tempfile.gettempdir(), "cad_asset_handoff")
+
+
+def stage_handoff_step(asset_key: str, step_bytes: bytes) -> str:
+    """Write STEP bytes to a private same-host handoff dir so server.py skips
+    re-downloading source.step.gz from OSS during hot builds."""
+    key = object_store_mod.validate_asset_key(asset_key)
+    root = handoff_dir()
+    os.makedirs(root, exist_ok=True)
+    path = os.path.join(root, f"{key}_{secrets.token_hex(6)}.step")
+    with open(path, "wb") as handle:
+        handle.write(step_bytes)
+    return path
+
+
+def _safe_handoff_path(local_step_path: str) -> str:
+    raw = str(local_step_path or "").strip()
+    if not raw:
+        return ""
+    try:
+        root_real = os.path.realpath(handoff_dir())
+        target_real = os.path.realpath(raw)
+        if os.path.commonpath([root_real, target_real]) != root_real:
+            return ""
+        if target_real == root_real or not target_real.lower().endswith(".step"):
+            return ""
+        return target_real
+    except (ValueError, OSError):
+        return ""
+
+
+def consume_handoff_step(local_step_path: str) -> bytes | None:
+    """Read and delete a validated same-host handoff STEP file, or return None."""
+    safe_path = _safe_handoff_path(local_step_path)
+    if not safe_path or not os.path.isfile(safe_path):
+        return None
+    try:
+        with open(safe_path, "rb") as handle:
+            data = handle.read()
+        return data if data else None
+    except OSError:
+        return None
+    finally:
+        try:
+            os.unlink(safe_path)
+        except OSError:
+            pass
+
+
+def cleanup_handoff_step(local_step_path: str) -> None:
+    safe_path = _safe_handoff_path(local_step_path)
+    if not safe_path:
+        return
+    try:
+        os.unlink(safe_path)
+    except OSError:
+        pass
 
 
 def resolve_asset_status(
@@ -90,6 +151,7 @@ def ensure_asset_package(
     obj_store: object_store_mod.OssObjectStore,
     store: asset_store_mod.AssetStoreBase,
     file_name: str = "",
+    local_step_path: str = "",
     priority: int = 0,
     claim: bool = False,
     stale_building_seconds: float = 120.0,
@@ -166,7 +228,10 @@ def ensure_asset_package(
             }
 
         t0 = time.perf_counter()
-        step_bytes = obj_store.download_source_step(key)
+        step_bytes = consume_handoff_step(local_step_path)
+        fetch_source = "local" if step_bytes is not None else "oss"
+        if step_bytes is None:
+            step_bytes = obj_store.download_source_step(key)
         if step_bytes is None:
             return {
                 "ok": False,
@@ -266,6 +331,7 @@ def ensure_asset_package(
             "asset_ensure",
             key=key[:12],
             schema=schema_tag,
+            src=fetch_source,
             fetch=t_fetch - t0,
             build=t_build - t_fetch,
             upload=t_upload - t_build,

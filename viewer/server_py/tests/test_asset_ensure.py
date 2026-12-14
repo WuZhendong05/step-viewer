@@ -201,6 +201,30 @@ class AssetEnsureServerTest(unittest.TestCase):
                 os.environ["VIEWER_OSS_ENABLED"] = old
             object_store.reset_default_object_store()
 
+    def test_local_handoff_skips_oss_download_and_rejects_outside_paths(self):
+        from urllib.parse import quote
+
+        # Unsafe path outside handoff dir must be rejected.
+        outside_path = os.path.join(self.tmpdir.name, "escape.step")
+        with open(outside_path, "wb") as handle:
+            handle.write(STEP_DOC)
+        self.assertIsNone(asset_pipeline.consume_handoff_step(outside_path))
+        self.assertTrue(os.path.isfile(outside_path))
+
+        # Valid staged handoff file lets ensure_asset_package succeed even when
+        # source.step.gz has NOT been uploaded to OSS, and deletes the file after use.
+        staged = asset_pipeline.stage_handoff_step(STEP_KEY, STEP_DOC)
+        self.assertTrue(os.path.isfile(staged))
+        st, data = self._req(
+            "POST",
+            f"/__cad/asset-ensure?key={STEP_KEY}&claim=1&localStepPath={quote(staged, safe='')}",
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(data["status"], "ready")
+        self.assertTrue(data["rebuilt"])
+        self.assertEqual(self.build_calls, 1)
+        self.assertFalse(os.path.exists(staged))
+
 
 if __name__ == "__main__":
     unittest.main()
