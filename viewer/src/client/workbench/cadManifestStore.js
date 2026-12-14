@@ -158,7 +158,8 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function bootstrapAssetKeyStartup() {
+export async function bootstrapAssetKeyStartup(options = {}) {
+  const forceReload = Boolean(options?.forceReload);
   const assetKey = readActiveAssetKey();
   if (!assetKey || typeof window === "undefined") {
     return false;
@@ -166,7 +167,7 @@ export async function bootstrapAssetKeyStartup() {
   publishCadRefreshState({ refreshing: true, error: "", activeDir: "" });
   try {
     let serverInfo = null;
-    const preflight = window.__cadServerInfoPromise;
+    const preflight = !forceReload ? window.__cadServerInfoPromise : null;
     if (preflight) {
       delete window.__cadServerInfoPromise;
       try {
@@ -202,7 +203,9 @@ export async function bootstrapAssetKeyStartup() {
     let assembly = null;
     const directResp = await fetchWithTimeout(
       assemblyUrl,
-      { mode: "cors", referrerPolicy: "no-referrer" },
+      forceReload
+        ? { mode: "cors", cache: "no-store", referrerPolicy: "no-referrer" }
+        : { mode: "cors", referrerPolicy: "no-referrer" },
       CAD_CATALOG_FETCH_TIMEOUT_MS,
       "Timed out loading 3D asset descriptor from OSS"
     );

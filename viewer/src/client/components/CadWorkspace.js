@@ -277,6 +277,7 @@ import {
 } from "cadjs/lib/urdf/jointAnimation";
 import { checkMoveIt2ServerLive, moveit2ServerEnabled, requestMoveIt2Server } from "cadjs/lib/urdf/moveit2ServerClient";
 import {
+  bootstrapAssetKeyStartup,
   consumeBootstrapFeaturesPayload,
   peekBootstrapServerInfo,
   readActiveAssetKey,
@@ -969,9 +970,10 @@ export default function CadWorkspace({
   const manifestEntries = Array.isArray(manifestEntriesProp) ? manifestEntriesProp : [];
   const catalogEntries = manifestEntries;
   const explicitFileParam = readCadParam();
+  const assetKeyMode = Boolean(readActiveAssetKey());
   // Single-file preview mode: the URL names an exact ?file= or an OSS asset ?key=,
   // so there is only one model and the file-tree sidebar stays hidden.
-  const singleFileMode = Boolean(explicitFileParam || readActiveAssetKey());
+  const singleFileMode = Boolean(explicitFileParam || assetKeyMode);
   const catalogRootDir = String(activeDir || "").trim();
   const [query, setQuery] = useState("");
   const initialFileViewerDirectoryStateRef = useRef(null);
@@ -2911,6 +2913,25 @@ export default function CadWorkspace({
     [ASSET_KIND.DRAWING]: meshViewerLoading
   }[assetKindForRenderFormat(effectiveRenderFormat)];
   const effectiveViewerLoading = viewerLoading || selectedArtifactGenerating || fileParamSelectionPending;
+  const assetKeyBootLoading =
+    assetKeyMode && !selectedEntry && !catalogError && (!catalogHydrated || catalogRefreshing);
+  const assetKeyMeshFailed =
+    assetKeyMode && Boolean(selectedEntry) && status === ASSET_STATUS.ERROR && !selectedMeshData;
+  const assetKeyLoadFailed =
+    assetKeyMode &&
+    (Boolean(catalogError) || (!selectedEntry && catalogHydrated && !catalogRefreshing) || assetKeyMeshFailed);
+  const assetKeyOverlayLoading =
+    assetKeyMode && !assetKeyLoadFailed && (assetKeyBootLoading || effectiveViewerLoading);
+  const handleRetryAssetKey = useCallback(() => {
+    if (!assetKeyMode) {
+      return;
+    }
+    if (assetKeyMeshFailed && typeof window !== "undefined") {
+      window.location.reload();
+      return;
+    }
+    bootstrapAssetKeyStartup({ forceReload: true }).catch(() => {});
+  }, [assetKeyMode, assetKeyMeshFailed]);
   // The file explorer spins the entry the viewer is actually working on. Artifact
   // generation is only half of that -- a built package still has to be fetched and
   // decoded, and an entry sitting un-built is NOT loading (nothing loads in a static
@@ -2978,7 +2999,7 @@ export default function CadWorkspace({
     if (viewerRuntimeAlert?.blocking) {
       return viewerRuntimeAlert;
     }
-    if (!selectedEntry || viewerLoading || selectedArtifactGenerating) {
+    if (assetKeyLoadFailed || !selectedEntry || viewerLoading || selectedArtifactGenerating) {
       return null;
     }
     if (effectiveRenderFormat === RENDER_FORMAT.IMPLICIT) {
@@ -3003,6 +3024,7 @@ export default function CadWorkspace({
     );
     return meshAlert || viewerRuntimeAlert;
   }, [
+    assetKeyLoadFailed,
     effectiveRenderFormat,
     error,
     implicitError,
@@ -8696,6 +8718,7 @@ export default function CadWorkspace({
           onToggleFileSheet={handleToggleFileSheet}
           themeEditing={themeEditing}
           onToggleThemeEditor={handleToggleThemeEditor}
+          placeholderLabel={assetKeyMode ? "3D 预览" : "选择文件"}
         />
 
         <div className="pointer-events-none relative min-h-0 flex-1 overflow-hidden">
@@ -9056,7 +9079,7 @@ export default function CadWorkspace({
                 fileAccessBusyKey={fileAccessBusyKey}
               />
 
-              {!previewMode && !selectedEntry && !missingFileRef && !fileParamSelectionPending ? (
+              {!previewMode && !assetKeyMode && !selectedEntry && !missingFileRef && !fileParamSelectionPending ? (
                 <CadWorkspaceHome
                   entries={catalogEntries}
                   onSelectEntry={handleSelectEntry}
@@ -9067,9 +9090,12 @@ export default function CadWorkspace({
               ) : null}
 
               <ViewerLoadingOverlay
-                viewerLoading={effectiveViewerLoading}
+                viewerLoading={assetKeyMode ? assetKeyOverlayLoading : effectiveViewerLoading}
                 previewMode={previewMode}
                 progress={selectedLoadProgress}
+                simpleLabel={assetKeyMode ? "正在加载3d模型" : ""}
+                errorMessage={assetKeyLoadFailed ? "3d模型加载失败" : ""}
+                onRetry={assetKeyLoadFailed ? handleRetryAssetKey : undefined}
               />
             </div>
 

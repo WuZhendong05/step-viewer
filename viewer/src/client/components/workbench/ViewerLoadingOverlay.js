@@ -1,3 +1,5 @@
+import { AlertCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { formatArtifactProgress } from "@/workbench/artifactProgress.js";
 
@@ -31,17 +33,57 @@ const DEFAULT_STATUS = "Loading";
 export default function ViewerLoadingOverlay({
   viewerLoading,
   previewMode,
-  progress = null
+  progress = null,
+  simpleLabel = "",
+  errorMessage = "",
+  onRetry = null
 }) {
-  if (!viewerLoading || previewMode) {
+  if (previewMode) {
     return null;
   }
 
-  const frame = progress ? formatArtifactProgress(progress) : null;
-  const status = frame?.label || DEFAULT_STATUS;
+  const trimmedError = String(errorMessage || "").trim();
+  if (trimmedError) {
+    return (
+      <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+        <div className="cad-loading-overlay absolute inset-0" />
+        <div className="absolute inset-0 flex items-center justify-center px-4">
+          <div
+            role="alert"
+            className="cad-glass-popover pointer-events-auto relative z-10 flex w-[18rem] max-w-[min(90vw,22rem)] flex-col items-center gap-3.5 border border-sidebar-border px-6 py-5 text-popover-foreground shadow-xl shadow-black/10"
+          >
+            <div className="flex items-center gap-2">
+              <span className="flex size-5 shrink-0 items-center justify-center bg-[var(--ui-error-bg)] text-[var(--ui-error-text)]">
+                <AlertCircle className="size-3.5" aria-hidden="true" />
+              </span>
+              <span className="text-sm font-medium text-foreground">{trimmedError}</span>
+            </div>
+            {typeof onRetry === "function" ? (
+              <Button
+                type="button"
+                size="sm"
+                className="h-8 px-4 text-xs font-medium"
+                onClick={onRetry}
+              >
+                重新加载
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!viewerLoading) {
+    return null;
+  }
+
+  const trimmedSimpleLabel = String(simpleLabel || "").trim();
+  const frame = !trimmedSimpleLabel && progress ? formatArtifactProgress(progress) : null;
+  const status = trimmedSimpleLabel || frame?.label || DEFAULT_STATUS;
   // Anything without a real fraction — an uncountable phase, or a plain asset read that
   // reports nothing at all — renders as indeterminate.
-  const value = frame?.determinate ? frame.percent : null;
+  const value = trimmedSimpleLabel ? null : (frame?.determinate ? frame.percent : null);
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
@@ -53,16 +95,14 @@ export default function ViewerLoadingOverlay({
           className="relative z-10 flex w-[22rem] max-w-[min(90vw,28rem)] flex-col gap-2 text-popover-foreground"
         >
           <div className="flex items-baseline justify-between gap-4">
-            {/* smui: status text is uppercase with wide tracking. 11px is the skill's
-                `text-label` size; this app has not registered that token, so it is
-                written literally rather than adding a theme entry plus its
-                tailwind-merge classGroup for one call site. */}
-            <span className="truncate text-[11px] uppercase tracking-wider text-muted-foreground">
+            <span
+              className={
+                trimmedSimpleLabel
+                  ? "truncate text-[11px] tracking-wider text-muted-foreground"
+                  : "truncate text-[11px] uppercase tracking-wider text-muted-foreground"
+              }
+            >
               {status}
-              {/* The sub-unit rides on the SAME line as the phase, in its authored case —
-                  it is data ("airframe", "o1.7.3 nozzle_petal"), not a label, and shouting
-                  it would make a content hash even harder to read. `truncate` on the parent
-                  clips the pair from the right rather than letting it wrap over the scene. */}
               {frame?.detail ? (
                 <span className="normal-case tracking-normal text-muted-foreground/60">
                   {" · "}

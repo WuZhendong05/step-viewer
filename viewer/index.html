@@ -49,6 +49,36 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        try {
+          var key = (new URLSearchParams(window.location.search || "").get("key") || "").trim();
+          var root = document.getElementById("root");
+          if (key && root && !root.hasChildNodes()) {
+            var isDark = document.documentElement.classList.contains("dark");
+            var styleEl = document.createElement("style");
+            styleEl.textContent =
+              "@keyframes cad-boot-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}";
+            document.head.appendChild(styleEl);
+            var bg = isDark
+              ? "radial-gradient(circle at 50% 14%,rgba(134,192,208,.14) 0%,transparent 40%),linear-gradient(180deg,rgba(26,30,35,.72) 0%,#1a1e23 100%)"
+              : "radial-gradient(circle at 50% 14%,rgba(69,99,135,.16) 0%,transparent 40%),linear-gradient(180deg,rgba(236,239,244,.72) 0%,#eceff4 100%)";
+            var labelColor = isDark ? "#99a5b2" : "#3b4354";
+            var trackBg = isDark ? "rgba(134,192,208,.2)" : "rgba(69,99,135,.2)";
+            var barBg = isDark ? "#86c0d0" : "#456387";
+            root.innerHTML =
+              '<div role="status" aria-live="polite" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:0 16px;background:' + bg + ';font-family:\'IBM Plex Sans\',\'Aptos\',\'Segoe UI\',sans-serif">' +
+                '<div style="display:flex;width:22rem;max-width:min(90vw,28rem);flex-direction:column;gap:8px">' +
+                  '<span style="font-size:11px;letter-spacing:.05em;color:' + labelColor + '">正在加载3d模型</span>' +
+                  '<div style="position:relative;height:3px;width:100%;overflow:hidden;background:' + trackBg + '">' +
+                    '<div style="height:100%;width:33.3333%;background:' + barBg + ';animation:cad-boot-slide 1.35s cubic-bezier(.4,0,.2,1) infinite"></div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>';
+          }
+        } catch (_err) {}
+      })();
+    </script>
     <script type="module" src="/src/client/main.jsx"></script>
   </body>
 </html>

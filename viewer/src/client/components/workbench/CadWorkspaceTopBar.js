@@ -619,7 +619,8 @@ export default function CadWorkspaceTopBar({
   onToggleFileSheet,
   themeEditing = false,
   onToggleThemeEditor,
-  navigationAvailable = true
+  navigationAvailable = true,
+  placeholderLabel = "选择文件"
 }) {
   if (previewMode) {
     return null;
@@ -627,7 +628,7 @@ export default function CadWorkspaceTopBar({
 
   const selectedFileLabel = selectedEntry && typeof sidebarLabelForEntry === "function"
     ? sidebarLabelForEntry(selectedEntry)
-    : "选择文件";
+    : placeholderLabel;
   const selectedFileTitle = selectedEntry
     ? String(selectedEntry.file || selectedEntry.id || selectedFileLabel)
     : selectedFileLabel;
