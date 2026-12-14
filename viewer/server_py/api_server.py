@@ -1,10 +1,9 @@
-"""Standalone HTTP API for landing CAD uploads from internal business systems.
+"""Standalone HTTP API for ingesting CAD assets from internal business systems.
 
 The CAD Viewer backend (``server_py.server``) serves the viewer frontend and
 render endpoints. This separate process exposes the REST surface internal
 business systems call to ingest STEP files (+ optional feature-recognition JSON)
-into OSS assets (``/api/v1/assets``) or local job directories (``/api/v1/jobs``)
-and obtain ready-to-open Viewer URLs.
+into OSS assets (``/api/v1/assets``) and obtain ready-to-open Viewer embed URLs.
 
 Auth & URL fetching (intranet deployment)
     No API key authentication or stepUrl host allow-list is enforced. Any
@@ -32,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -60,9 +59,6 @@ DEFAULT_URL_TIMEOUT = 60
 _URL_CHUNK_BYTES = 64 * 1024
 _URL_HEAD_TIMEOUT = 15
 
-_JOB_RE = re.compile(r"^/api/v1/jobs/([^/]+)$")
-# "attach features later": POST the raw feature-recognition JSON to an existing job.
-_JOB_FEATURES_RE = re.compile(r"^/api/v1/jobs/([^/]+)/features$")
 _ASSET_RE = re.compile(r"^/api/v1/assets/([^/]+)$")
 _ASSET_FEATURES_RE = re.compile(r"^/api/v1/assets/([^/]+)/features(?:/([^/]+))?$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -85,154 +81,6 @@ class _Ctx:
     object_store = None
     asset_store = None
     oss_config_file = ""
-
-
-# --- job store ---------------------------------------------------------------
-
-class _JobStore:
-    """Job registry keyed by jobId == uploads/<jobId> directory name.
-
-    Jobs persist to ``uploads/<jobId>/job.json`` so a server restart does not lose
-    status/results (the uploaded files already live on disk). The in-memory dict is
-    the fast path; a disk miss is recovered from the file on demand.
-    """
-
-    def __init__(self) -> None:
-        self._jobs: dict[str, dict] = {}
-        self._lock = threading.Lock()
-
-    def _job_dir(self, job_id: str) -> str:
-        return os.path.join(backend_mod._link_upload_root(), job_id)
-
-    def _job_file(self, job_id: str) -> str:
-        return os.path.join(self._job_dir(job_id), "job.json")
-
-    def _persist(self, job: dict) -> None:
-        # Best effort: a failed write (e.g. disk full) must never fail the request;
-        # the in-memory record still serves the caller for this process lifetime.
-        try:
-            with open(self._job_file(job["jobId"]), "w", encoding="utf-8") as handle:
-                json.dump(job, handle, ensure_ascii=False)
-        except OSError:
-            pass
-
-    def _load(self, job_id: str) -> dict | None:
-        try:
-            with open(self._job_file(job_id), "r", encoding="utf-8") as handle:
-                return json.load(handle)
-        except (OSError, ValueError):
-            return None
-
-    def create(self, source: dict | None = None) -> dict:
-        job = {
-            "jobId": backend_mod._new_task_id(),
-            "status": "received",
-            "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "error": None,
-            "result": None,
-            "prewarm": "queued" if _Ctx.prewarm else "disabled",
-            # Which door the STEP came in by. A stepUrl is stored REDACTED: its query
-            # string may be a credential and this record is persisted to job.json.
-            "source": source or {"mode": "file"},
-            # Two-phase contract: features may arrive with the upload ("done") or
-            # later via POST /api/v1/jobs/{id}/features ("none" -> "done"/"failed").
-            "features": "none",
-            "featuresError": None,
-        }
-        with self._lock:
-            self._jobs[job["jobId"]] = job
-        # Ensure the task dir exists now so job.json can be written alongside it.
-        try:
-            os.makedirs(self._job_dir(job["jobId"]), exist_ok=True)
-            self._persist(job)
-        except OSError:
-            pass
-        return job
-
-    def get(self, job_id: str) -> dict | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                job = self._load(job_id)
-                if job is None:
-                    return None
-                self._jobs[job_id] = job
-            return self._normalise(job)
-
-    def _normalise(self, job: dict) -> dict:
-        """Jobs created before the two-phase contract have no features field: infer
-        it from the on-disk sidecar so legacy jobs report the truth instead of a
-        blanket "none"."""
-        if "features" not in job:
-            job["features"] = "done" if self._sidecar_present(job) else "none"
-            job.setdefault("featuresError", None)
-        job.setdefault("featuresError", None)
-        return job
-
-    def _sidecar_present(self, job: dict) -> bool:
-        file_name = (job.get("result") or {}).get("file")
-        if not file_name:
-            return False
-        try:
-            step_path = os.path.join(self._job_dir(job["jobId"]), str(file_name))
-            return bool(backend_mod.find_features_sidecar(step_path))
-        except Exception:  # noqa: BLE001 — inference is best effort
-            return False
-
-    def set_features(self, job_id: str, state: str, error: str | None = None,
-                     features_name: str | None = None, viewer_url: str | None = None) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            job["features"] = state
-            job["featuresError"] = error
-            if features_name or viewer_url:
-                result = job.get("result") or {}
-                if features_name:
-                    result["features"] = features_name
-                if viewer_url:
-                    result["viewerUrl"] = viewer_url
-                job["result"] = result
-            self._persist(job)
-
-    def set_fetching(self, job_id: str) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            job["status"] = "fetching"
-            self._persist(job)
-
-    def set_landed(self, job_id: str, result: dict) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            job["status"] = "landed"
-            job["result"] = result
-            self._persist(job)
-
-    def set_prewarm(self, job_id: str, status: str) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            job["prewarm"] = status
-            self._persist(job)
-
-    def set_failed(self, job_id: str, error: str) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            job["status"] = "failed"
-            job["error"] = error
-            job["prewarm"] = "disabled"
-            self._persist(job)
-
-
-_JOBS = _JobStore()
 
 
 # --- helpers -----------------------------------------------------------------
@@ -334,13 +182,6 @@ def _resolve_step_source(fields) -> dict:
                          "or 'stepUrl' (a file URL), not an empty row")
     raise ValueError("'step' (a .step/.stp file part) or 'stepUrl' (a file URL text field) "
                      "is required")
-
-
-def _job_source(source: dict) -> dict:
-    """The persisted, secret-free description of where a job's STEP came from."""
-    if source.get("mode") == "url":
-        return {"mode": "url", "url": _redact_url(source["url"])}
-    return {"mode": "file", "name": source.get("name") or ""}
 
 
 def _validate_step(filename: str, data: bytes) -> None:
@@ -536,18 +377,6 @@ def _download_step(
     return tmp_path, name
 
 
-def _task_viewer_url(task_id: str, file: str, features: str) -> str:
-    """Build the external share URL in TASK form: pathname stays neutral ("/") and
-    only the opaque taskId + relative file/features names appear. No absolute local
-    path ever reaches the address bar or a shared link."""
-    query = [("task", task_id)]
-    if file:
-        query.append(("file", file))
-    if features:
-        query.append(("features", features))
-    return f"http://{_viewer_authority()}/?" + url_search_params_encode(query)
-
-
 def _asset_embed_url(asset_key: str, *, feature_scope: str = "") -> str:
     query = [("key", asset_key)]
     if feature_scope:
@@ -711,139 +540,6 @@ def _trigger_asset_build(
             asset_pipeline.cleanup_handoff_step(local_step_path)
 
 
-def _prewarm_payload_ok(payload) -> bool:
-    """A prewarm build succeeded when the viewer reports ok and state=ready."""
-    if not isinstance(payload, dict):
-        return False
-    if payload.get("ok") is False:
-        return False
-    return payload.get("state") == "ready"
-
-
-def _prewarm_job(
-    job_id: str,
-    file_name: str,
-    *,
-    step_path: str = "",
-    step_hash: str = "",
-) -> None:
-    """Best-effort background GLB build + stepEntityId injection via the viewer.
-
-    Fires ``POST /__cad/artifact?task=<jobId>&file=<name>&priority=prewarm`` on
-    the viewer so the model is cached before the first user opens the URL.
-    Publishes successful builds into the cross-task content cache.
-    """
-    _JOBS.set_prewarm(job_id, "running")
-    try:
-        path = f"/__cad/artifact?task={quote(job_id)}&file={quote(file_name)}&priority=prewarm"
-        req = urllib.request.Request(_Ctx.prewarm_url + path, method="POST")
-        t0 = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=_Ctx.prewarm_timeout) as resp:
-            raw = resp.read()
-        t_http = time.perf_counter()
-        payload = json.loads(raw.decode("utf-8") or "{}")
-        t_parse = time.perf_counter()
-        timing_mod.log_timing(
-            "prewarm",
-            http=t_http - t0,
-            parse=t_parse - t_http,
-            total=t_parse - t0,
-            bytes=len(raw),
-            state=payload.get("state"),
-            job=job_id,
-        )
-        if _prewarm_payload_ok(payload):
-            if step_path and step_hash:
-                cache_store.publish_to_cache(step_path, step_hash)
-            _JOBS.set_prewarm(job_id, "ready")
-        else:
-            _JOBS.set_prewarm(job_id, "failed")
-            print(
-                f"prewarm {job_id}: build not ready: {payload.get('error') or payload.get('state')}",
-                file=sys.stderr,
-            )
-    except Exception as exc:  # noqa: BLE001 — prewarm must never break the job
-        print(f"prewarm {job_id} failed: {exc}", file=sys.stderr)
-        _JOBS.set_prewarm(job_id, "failed")
-
-
-def _inject_columns(job_id: str, file_name: str) -> None:
-    """Best effort: ask the viewer to make sure the GLB carries the stepEntityId
-    column (no rebuild). Covers jobs whose package was built before the inline
-    injection existed, or builds where the inline pass was skipped."""
-    try:
-        base = _Ctx.prewarm_url or f"http://{_viewer_authority()}"
-        path = f"/__cad/inject?task={quote(job_id)}&file={quote(file_name)}"
-        req = urllib.request.Request(base + path, method="POST")
-        with urllib.request.urlopen(req, timeout=_Ctx.prewarm_timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8") or "{}")
-        if not payload.get("ok"):
-            print(f"inject {job_id}: viewer reports failure: {payload}", file=sys.stderr)
-    except Exception as exc:  # noqa: BLE001 — must never fail the attach
-        print(f"inject {job_id} failed: {exc}", file=sys.stderr)
-
-
-def _land_job(job_id: str, source: dict, features_bytes: bytes | None) -> None:
-    """Worker: land the STEP (downloading it first when it came as a URL), update
-    the job status, and kick off prewarm.
-
-    The fetch runs immediately in this per-request thread, never behind the build
-    queue: a signed stepUrl expires, so queueing it would turn a valid request into a
-    timeout for no reason.
-    """
-    try:
-        if source.get("mode") == "url":
-            # Fetch inside the task dir so a failure leaves its debris where it can be
-            # seen, rather than in the system temp dir.
-            _JOBS.set_fetching(job_id)
-            temp_path, landing_name = _download_step(
-                source["url"], _JOBS._job_dir(job_id), source.get("name") or "",
-            )
-            result = backend_mod.land_downloaded_step(
-                landing_name, temp_path, features_bytes,
-                host=_viewer_authority(), task_id=job_id,
-            )
-            step_path = os.path.join(result["dir"], result["file"])
-            step_hash = cache_store.step_file_sha256(step_path)
-        else:
-            result = backend_mod.land_uploaded_step(
-                source["name"], source["data"], features_bytes,
-                host=_viewer_authority(), task_id=job_id,
-            )
-            step_path = os.path.join(result["dir"], result["file"])
-            step_hash = cache_store.step_bytes_sha256(source["data"])
-        _JOBS.set_landed(job_id, {
-            "viewerUrl": _task_viewer_url(job_id, result["file"], result["features"]),
-            "taskId": result["taskId"],
-            "dir": result["dir"],
-            "file": result["file"],
-            "features": result["features"],
-        })
-        if result.get("features"):
-            # Features arrived with the upload: two-phase contract already satisfied.
-            _JOBS.set_features(job_id, "done")
-        executor = _Ctx.prewarm_executor
-        if _Ctx.prewarm and executor is not None:
-            hydrated = cache_store.try_hydrate_from_cache(
-                step_path,
-                step_hash,
-                require_entity_ids=bool(features_bytes),
-            )
-            if hydrated:
-                _JOBS.set_prewarm(job_id, "ready")
-                timing_mod.log_timing("prewarm_cache", hit=1, job=job_id)
-            else:
-                executor.submit(
-                    _prewarm_job,
-                    job_id,
-                    result["file"],
-                    step_path=step_path,
-                    step_hash=step_hash,
-                )
-    except Exception as exc:  # noqa: BLE001 — a landing failure is a job failure, not a server crash
-        _JOBS.set_failed(job_id, str(exc))
-
-
 # --- HTTP handler ------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -893,10 +589,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {
                     "service": "cad-viewer-upload-api",
                     "endpoints": [
-                        "POST /api/v1/jobs   (multipart: step[file] XOR stepUrl[text], "
-                        "stepName?, features?)",
-                        "GET  /api/v1/jobs/{jobId}",
-                        "POST /api/v1/jobs/{jobId}/features   (raw feature JSON body; attach later)",
                         "POST /api/v1/assets   (json: {stepUrl, featureScope?, features?})",
                         "GET  /api/v1/assets/{key}",
                         "POST /api/v1/assets/batch-status   (json: {keys: [...]})",
@@ -904,7 +596,6 @@ class Handler(BaseHTTPRequestHandler):
                         "GET  /healthz",
                     ],
                     "auth": "none",
-                    "statuses": ["received", "fetching", "landed", "failed"],
                     "urlFetch": "enabled",
                     "ossAssets": "enabled" if _get_object_store() is not None else "disabled",
                 })
@@ -916,69 +607,9 @@ class Handler(BaseHTTPRequestHandler):
                     verbose=_is_verbose_query(parts.query),
                 )
                 return
-            match = _JOB_RE.match(parts.path)
-            if match:
-                job = _JOBS.get(match.group(1))
-                if job is None:
-                    self._send_json(404, {"error": "job not found"})
-                else:
-                    self._send_json(200, job)
-                return
             self._send_json(404, {"error": "not found"})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": self._report_internal_error(exc)})
-
-    def _handle_attach_features(self, job_id: str) -> None:
-        """POST /api/v1/jobs/{jobId}/features — the "attach later" half of the
-        two-phase contract. Body is the raw feature-recognition JSON text
-        (utf-8, BOM tolerated); idempotent overwrite; on validation failure the
-        job's features state flips to "failed" (the model URL stays usable)."""
-        job = _JOBS.get(job_id)
-        if job is None:
-            self._send_json(404, {"error": "job not found"})
-            return
-        try:
-            body = self._read_body()
-            _validate_features_json(body)
-        except _TooLargeError as exc:
-            self._send_json(413, {"error": str(exc)})
-            return
-        except ValueError as exc:
-            # A failed attach must not clobber an already-done state: the sidecar on
-            # disk is still the last GOOD payload, so "failed" would lie about it.
-            if job.get("features") != "done":
-                _JOBS.set_features(job_id, "failed", str(exc))
-            self._send_json(400, {"error": str(exc)})
-            return
-        if str(job.get("status")) != "landed":
-            self._send_json(409, {"error": f"job is not landed yet (status={job.get('status')})"})
-            return
-        result = job.get("result") or {}
-        file_name = str(result.get("file") or "")
-        if not file_name:
-            self._send_json(409, {"error": "job result carries no STEP file name"})
-            return
-        try:
-            features_name = backend_mod.write_features_sidecar(
-                _JOBS._job_dir(job_id), file_name, body,
-            )
-        except Exception as exc:  # noqa: BLE001 — malformed payload -> failed state
-            if job.get("features") != "done":
-                _JOBS.set_features(job_id, "failed", str(exc))
-            self._send_json(400, {"error": f"invalid features JSON: {exc}"})
-            return
-        # Ensure the GLB carries the stepEntityId column (inline pass already did it
-        # for new builds; legacy packages get it here without a rebuild).
-        _inject_columns(job_id, file_name)
-        url = _task_viewer_url(job_id, file_name, features_name)
-        _JOBS.set_features(job_id, "done", None,
-                           features_name=features_name, viewer_url=url)
-        self._send_json(200, {
-            "jobId": job_id,
-            "features": "done",
-            "featuresName": features_name,
-            "viewerUrl": url,
-        })
 
     def _handle_get_asset(self, raw_key: str, *, verbose: bool = False) -> None:
         obj_store = _get_object_store()
@@ -1326,48 +957,7 @@ class Handler(BaseHTTPRequestHandler):
                     verbose=verbose,
                 )
                 return
-            match = _JOB_FEATURES_RE.match(parts.path)
-            if match:
-                self._handle_attach_features(match.group(1))
-                return
-            if parts.path != "/api/v1/jobs":
-                self._send_json(404, {"error": "not found"})
-                return
-            body = self._read_body()
-            fields = _parse_multipart_form(body, self.headers.get("content-type", ""))
-            source = _resolve_step_source(fields)
-            # features is a TEXT field (the JSON string itself), not a file part.
-            # Payload bytes are what matter whether it arrives as a form field
-            # (no filename) or a file part.
-            features = fields.get("features")
-            features_bytes = features[1] if features and features[1] else None
-            # Validate before creating a job: malformed requests get a 4xx, not a failed
-            # job. Only CALLER mistakes belong here — anything the remote end controls
-            # (reachability, size, HTTP status) surfaces as a failed job instead, so the
-            # two error channels stay distinguishable.
-            if source["mode"] == "file":
-                _validate_step(source["name"], source["data"])
-            else:
-                _check_url(source["url"])
-                explicit = _field_text(fields, "stepName")
-                if explicit:
-                    # Name the caller explicitly asked for: a bad extension is their bug.
-                    source["name"] = backend_mod.normalise_step_name(explicit)
-            if features_bytes is not None:
-                _validate_features_json(features_bytes)
-            job = _JOBS.create(source=_job_source(source))
-            if source["mode"] == "file":
-                # File bytes are already in memory (<1ms disk write): land synchronously
-                # so the first GET poll hits status=landed immediately while keeping the
-                # 202 {jobId, status:"received"} contract unchanged.
-                _land_job(job["jobId"], source, features_bytes)
-            else:
-                threading.Thread(
-                    target=_land_job,
-                    args=(job["jobId"], source, features_bytes),
-                    daemon=True,
-                ).start()
-            self._send_json(202, {"jobId": job["jobId"], "status": "received"})
+            self._send_json(404, {"error": "not found"})
         except _TooLargeError as exc:
             self._send_json(413, {"error": str(exc)})
         except _UrlFetchError as exc:

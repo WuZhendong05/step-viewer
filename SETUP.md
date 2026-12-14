@@ -70,8 +70,8 @@ python -c "import OCP, cadgen.step_artifact; print('CAD 环境 OK')"
 | 变量 | 说明 |
 |---|---|
 | `VIEWER_CAD_PYTHON` | CAD 环境 Python 路径（给 `npm run dev/start` 的 shim 用）|
-| `VIEWER_API_KEY` | 上传 API 的密钥（业务系统请求头 `Authorization: Bearer <KEY>`）|
-| `VIEWER_API_KEY_FILE` | 或从文件读密钥（第一行）|
+| `VIEWER_OSS_CONFIG_FILE` | OSS 配置文件路径（默认自动发现 `secrets/oss.json`）|
+| `VIEWER_MYSQL_CONFIG_FILE` | 可选：MySQL 配置文件路径（默认自动发现 `secrets/mysql.json`，未配时回退 SQLite）|
 | `VIEWER_UPLOAD_ROOT` | 上传根目录（默认 `<项目根>\uploads`；**查看器与 API 必须指向同一目录**）|
 | `VIEWER_CAD_WORKERS` | OCP 常驻工作进程数（默认 `1`；8C/16G 建议设为 `4`）|
 | `VIEWER_PREWARM_WORKERS` | 上传 API 并发预热线程数（默认 `2`；建议与 `VIEWER_CAD_WORKERS` 匹配）|
@@ -99,20 +99,18 @@ set PYTHONPATH=%CD%
 - 绑 `0.0.0.0` 可同时被本机与局域网访问；只本机用可 `--host 127.0.0.1`。
 - 首次启动会做 CAD 环境自检（`import OCP` 与 `import cadgen.step_artifact`，跳过 `build123d` 冷导入以加速启动），失败会报错退出并提示；启动后会后台预热工作进程池。
 
-### 6.2 上传 API（8420）
+### 6.2 资产 API（8420）
 
 ```powershell
 cd viewer
-set VIEWER_API_KEY=<你的密钥>
 set PYTHONPATH=%CD%
-python -m server_py.api_server --port 8420 --host 0.0.0.0 --viewer-host <本机IP> --viewer-port 3245 --url-allow-hosts "*.aliyuncs.com"
+python -m server_py.api_server --port 8420 --host 0.0.0.0 --viewer-host <本机IP> --viewer-port 3245
 ```
 
-- `--viewer-host <本机IP>`：决定返回的 `viewerUrl` 指向哪个地址（业务系统要能访问它，别写 127.0.0.1 除非纯本机）。
-- `--url-allow-hosts`：允许服务端**主动下载**的 `stepUrl` 白名单（host 后缀 / 精确 host / CIDR，逗号分隔）。**省略即禁用 URL 上传方式**，因为该能力会让本服务去访问调用方指定的地址。
-- 密钥建议 `--api-key-file <文件>` 代替命令行明文。
-- **后台预热（默认开启）**：落盘后立即在后台构建 GLB + 注入 `stepEntityId`，用户首次打开即秒开。
-  - `--no-prewarm`：关闭预热（纯懒加载）；
+- `--viewer-host <本机IP>`：决定返回的 `embedUrl` 指向哪个地址（业务系统要能访问它，别写 127.0.0.1 除非纯本机）。
+- **OSS 与数据库配置**：默认自动发现 `secrets/oss.json`（必需，开启 `/api/v1/assets`）与 `secrets/mysql.json`（可选，未配置时自动回退本地 SQLite）。
+- **后台预热（默认开启）**：建档后立即在后台触发查看器构建 `.glb.gz` 并上传 OSS，用户打开即秒开。
+  - `--no-prewarm`：关闭预热（纯按需构建）；
   - `--prewarm-url <http://host:port>`：预热请求打到的查看器地址（默认 `http://127.0.0.1:<viewer-port>`，同机部署无需改）；
   - `--prewarm-workers N`：并发预热数（默认 2）。
 
@@ -128,21 +126,15 @@ curl http://127.0.0.1:8420/healthz
 ## 7. 联调自测
 
 ```bash
-# 1) 提交（step=文件，features=文本字段）
-curl -X POST http://<本机IP>:8420/api/v1/jobs \
-  -H "Authorization: Bearer <API_KEY>" \
-  -F "step=@part.STEP" \
-  -F 'features={"code":200,"partType":"rectangular_part"}'
-# → {"jobId":"...","status":"received"}
+# 1) 提交 STEP URL 建档
+curl -X POST http://<本机IP>:8420/api/v1/assets \
+  -H "Content-Type: application/json" \
+  -d '{"stepUrl":"https://.../part.step"}'
+# → {"key":"<sha256>","status":"building|ready","embedUrl":"http://<本机IP>:3245/embed?key=<sha256>"}
 
-# 2) 轮询直到 landed，取 result.viewerUrl
-curl -H "Authorization: Bearer <API_KEY>" http://<本机IP>:8420/api/v1/jobs/<jobId>
-# viewerUrl 形如: http://<本机IP>:3245/?task=<jobId>&file=part.STEP&features=part.特征识别.json
-
-# 3) 浏览器打开该 URL 即可查看模型与特征高亮
+# 2) 查询构建状态（status=ready 后打开 embedUrl 即可）
+curl http://<本机IP>:8420/api/v1/assets/<key>
 ```
-
-> PowerShell 里 `-F 'features={...}'` 的双引号可能被剥掉导致 400，用 `--form-string 'features={...}'` 或把 JSON 存文件后 `-F "features=$(Get-Content -Raw f.json)"`。
 
 ## 8. 样本数据
 

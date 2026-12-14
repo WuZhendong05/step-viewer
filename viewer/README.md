@@ -109,55 +109,41 @@ node scripts/run-tests.mjs src/client/workbench/sidebar.test.js
 node scripts/run-tests.mjs src/server/localAssetBackend.test.mjs
 ```
 
-## External Upload API
+## External Asset API
 
-`server_py/api_server.py` is a **separate, authenticated HTTP entry point** for
-an external business system to hand in a STEP file (+ optional feature-recognition
-JSON) and get back a ready-to-open Viewer URL. It exists because the viewer server
-itself is a loopback-bound, unauthenticated local viewer; this API is the safe
-surface to expose (API key required) without touching `/__cad/*`.
-
-Task model is asynchronous: upload returns a `jobId`, then poll for `landed`.
-A landed job's `result.viewerUrl` opens the task in the viewer (port 3245); with
-default prewarming enabled (`api_server.py` + `cadgen` inline `stepEntityId` &
-`.glb.gz` + SHA256 hardlink dedup cache), GLB artifacts are usually ready before
-first open, falling back to lazy build otherwise. Task startup fetches
-`GET /__cad/bootstrap` in a single round-trip, streams pre-compressed `.glb.gz`,
-uses a dependency-free binary STEP GLB parser (`tryBuildFastStepGlbMeshData`)
-with automatic Three.js fallback, and lazy-loads non-STEP sheets. Landed files
-live under the shared `uploads/<jobId>/`.
+`server_py/api_server.py` is a separate intranet HTTP entry point for internal
+business systems to ingest STEP URLs (+ optional feature-recognition JSON) into
+OSS-backed content-addressed assets and obtain ready-to-open Viewer embed URLs
+(`/embed?key=<sha256>`).
 
 Start it alongside the viewer:
 
 ```bash
-VIEWER_API_KEY=change-me npm run serve:api -- --port 8420 \
+npm run serve:api -- --port 8420 \
   --viewer-host <this-machine-LAN-IP> --viewer-port 3245
 ```
 
-Endpoints (all `/api/v1/*` require `Authorization: Bearer <api-key>`):
+Endpoints (intranet deployment, no API key):
 
 ```text
-POST /api/v1/jobs         202 {jobId, status:"received"}
-    multipart/form-data:  step (file, required, .step/.stp)
-                          features (text, optional, feature-recognition JSON string)
-GET  /api/v1/jobs/{id}    200 {jobId, status: received|landed|failed, result?}
-GET  /healthz             200 {ok: true}        (no auth)
+POST /api/v1/assets                         200/202 {key, status, embedUrl}
+GET  /api/v1/assets/{key}                   200     {key, status, embedUrl}
+POST /api/v1/assets/batch-status            200     {items: [...]}
+PUT  /api/v1/assets/{key}/features[/{scope}] 200    {key, scope, embedUrl}
+GET  /healthz                               200     {ok: true}
 ```
 
 ```bash
-# Upload STEP file + features as a text field, then poll:
-curl -X POST -H "Authorization: Bearer change-me" \
-  -F "step=@part.step" \
-  -F 'features={"code":200,"partType":"rectangular_part"}' \
-  http://<host>:8420/api/v1/jobs
-curl -H "Authorization: Bearer change-me" \
-  http://<host>:8420/api/v1/jobs/<jobId>
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"stepUrl":"https://.../part.step"}' \
+  http://<host>:8420/api/v1/assets
+curl http://<host>:8420/api/v1/assets/<key>
 ```
 
-The `viewerUrl` advertises `--viewer-host/--viewer-port` (or `--viewer-base-url`
+The `embedUrl` advertises `--viewer-host/--viewer-port` (or `--viewer-base-url`
 for a full origin); the business system must be able to reach that address too.
-`VIEWER_API_KEY` / `VIEWER_UPLOAD_ROOT` are read from the environment (see
-`.env.example`). Job records live in memory only; the uploaded files persist.
+OSS configuration (`secrets/oss.json`) and optional MySQL configuration
+(`secrets/mysql.json`, falling back to local SQLite) are auto-discovered.
 
 ## Runtime Configuration
 

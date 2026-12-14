@@ -342,7 +342,6 @@ cat <<EOF
 ${C_OK}部署完成${C_RESET}
   查看器    : http://$VIEWER_HOST:$VIEWER_PORT/
   资产 API  : http://$VIEWER_HOST:$API_PORT/api/v1/assets
-  上传 API  : http://$VIEWER_HOST:$API_PORT/api/v1/jobs
   日志      : $APP_DIR/logs/{viewer,api}.log / *.err.log
   服务管理  : systemctl restart step-viewer step-upload-api
               （⚠️ api 单元 Requires=viewer，重启 viewer 会连带停 api，两个一起 restart）
@@ -359,9 +358,14 @@ fi
 
 # ---------------------------------------------------------------- 自检(可选) ---
 if [ "$DO_SELFTEST" -eq 1 ]; then
-  step "selftest" "端到端自检：造一个 STEP → 上传 → 轮询到 ready"
-  TMPT=$(mktemp -d)
-  "$VENV_DIR/bin/python" - "$TMPT" <<'PY'
+  step "selftest" "端到端自检：造一个 STEP → POST /api/v1/assets → ready"
+  OSS_STATUS=$(curl -fsS -m 10 "http://127.0.0.1:$API_PORT/" \
+    | "$VENV_DIR/bin/python" -c 'import sys,json;print(json.load(sys.stdin).get("ossAssets",""))' 2>/dev/null || true)
+  if [ "$OSS_STATUS" != "enabled" ]; then
+    warn "API 未启用 OSS（ossAssets=${OSS_STATUS:-unknown}），请先配置 $APP_DIR/secrets/oss.json 后再执行 --selftest"
+  else
+    TMPT=$(mktemp -d)
+    "$VENV_DIR/bin/python" - "$TMPT" <<'PY'
 import sys, pathlib
 from build123d import Box, Cylinder, Pos, export_step
 out = pathlib.Path(sys.argv[1]) / "selftest-part.STEP"
@@ -369,37 +373,20 @@ part = Box(40, 30, 20) - Pos(0, 0, 0) * Cylinder(6, 40)
 export_step(part, str(out))
 print("  step file:", out, out.stat().st_size, "bytes")
 PY
-  RESP=$(curl -fsS -m 120 -X POST "http://127.0.0.1:$API_PORT/api/v1/jobs" \
-    -F "step=@$TMPT/selftest-part.STEP" \
-    -F "stepName=selftest-part.STEP") || die "POST 失败（API 没起来）"
-  echo "  POST -> $RESP"
-  JOB=$(printf '%s' "$RESP" | "$VENV_DIR/bin/python" -c 'import sys,json;print(json.load(sys.stdin).get("jobId",""))')
-  [ -n "$JOB" ] || die "响应里没有 jobId"
-  PASSED=0
-  for i in $(seq 1 40); do
-    J=$(curl -fsS -m 10 "http://127.0.0.1:$API_PORT/api/v1/jobs/$JOB")
-    IFS='|' read -r STATUS PREWARM VURL ERRMSG <<<"$(printf '%s' "$J" | "$VENV_DIR/bin/python" -c '
+    RESP=$(curl -fsS -m 120 -X POST "http://127.0.0.1:$API_PORT/api/v1/assets" \
+      -F "step=@$TMPT/selftest-part.STEP" \
+      -F "wait=true") || die "POST /api/v1/assets 失败（API 没起来或构建报错）"
+    echo "  POST -> $RESP"
+    IFS='|' read -r AKEY STATUS EURL ERRMSG <<<"$(printf '%s' "$RESP" | "$VENV_DIR/bin/python" -c '
 import sys, json
 d = json.load(sys.stdin)
-r = d.get("result") or {}
-print("%s|%s|%s|%s" % (d.get("status"), d.get("prewarm"), r.get("viewerUrl", ""), d.get("error") or ""))')"
-    echo "  [$i] status=$STATUS prewarm=$PREWARM ${VURL:-<无 viewerUrl>} ${ERRMSG:+err=$ERRMSG}"
-    case "$STATUS" in
-      failed|error) warn "任务失败：$ERRMSG"; break ;;
-    esac
-    # ⚠️ landed 只代表 STEP 落盘，prewarm=ready 才是 GLB 真建出来了。
-    # 之前这里 landed 就 break，会在 GLB 还在跑时误报"端到端通过"。
-    if [ "$PREWARM" = "ready" ]; then
-      ok "端到端通过（$STATUS / prewarm=ready）"; PASSED=1; break
+print("%s|%s|%s|%s" % (d.get("key", ""), d.get("status", ""), d.get("embedUrl", ""), d.get("error") or ""))')"
+    [ -n "$AKEY" ] || die "响应里没有 key"
+    if [ "$STATUS" = "ready" ]; then
+      ok "端到端通过（status=ready，embedUrl=$EURL）"
+    else
+      warn "自检未拿到 ready（status=$STATUS ${ERRMSG:+err=$ERRMSG}），请检查 $APP_DIR/logs/viewer.err.log"
     fi
-    if [ "$PREWARM" = "failed" ]; then
-      warn "prewarm 失败：GLB 没建出来，看 $APP_DIR/logs/viewer.err.log"; break
-    fi
-    sleep 3
-  done
-  [ "$PASSED" -eq 1 ] || warn "自检未拿到 prewarm=ready（超时或失败），服务本身可能仍在正常跑"
-  # 产物落盘检查
-  ls -la "$APP_DIR/uploads/$JOB" 2>/dev/null || warn "任务目录不存在"
-  find "$APP_DIR/uploads/$JOB" -name '*.glb' -printf '  GLB: %p %s bytes\n' 2>/dev/null | head -5
-  rm -rf "$TMPT"
+    rm -rf "$TMPT"
+  fi
 fi
