@@ -712,6 +712,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, payload)
 
 
+class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 256
+    daemon_threads = True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Python CAD Viewer backend")
     parser.add_argument("--port", type=int, default=server_info_mod.DEFAULT_VIEWER_PORT)
@@ -754,7 +759,7 @@ def main(argv=None):
         )
     _Ctx.backend = backend_mod.LocalAssetBackend()
 
-    httpd = ThreadingHTTPServer((args.host, _Ctx.port), Handler)
+    httpd = _HighConcurrencyHTTPServer((args.host, _Ctx.port), Handler)
     print(f"Python CAD Viewer backend listening on http://{args.host}:{_Ctx.port}/ (local-fs)")
 
     if os.environ.get("VIEWER_CAD_WARMUP", "1") not in {"0", "false", "no"}:

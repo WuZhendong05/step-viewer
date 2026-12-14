@@ -17,6 +17,7 @@ SQLite WAL database under ``uploads/_assets.db``.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -125,6 +126,7 @@ class MysqlConfig:
     password: str = ""
     node_id: int = 1
     connect_timeout: int = 5
+    max_connections: int = 30
     charset: str = "utf8mb4"
 
 
@@ -163,6 +165,8 @@ def load_mysql_config(config_path: str | None = None) -> MysqlConfig | None:
         raw["password"] = os.environ["VIEWER_MYSQL_PASSWORD"]
     if os.environ.get("VIEWER_MYSQL_NODE_ID", "").strip():
         raw["node_id"] = int(os.environ["VIEWER_MYSQL_NODE_ID"].strip())
+    if os.environ.get("VIEWER_MYSQL_MAX_CONNECTIONS", "").strip():
+        raw["max_connections"] = int(os.environ["VIEWER_MYSQL_MAX_CONNECTIONS"].strip())
 
     host = str(raw.get("host") or "").strip()
     database = str(raw.get("database") or "").strip()
@@ -177,6 +181,7 @@ def load_mysql_config(config_path: str | None = None) -> MysqlConfig | None:
         password=str(raw.get("password") or ""),
         node_id=int(raw.get("node_id") or 1),
         connect_timeout=max(1, int(raw.get("connect_timeout") or 5)),
+        max_connections=max(1, int(raw.get("max_connections") or 30)),
         charset=str(raw.get("charset") or "utf8mb4"),
     )
 
@@ -708,6 +713,7 @@ class MySqlAssetStore(AssetStoreBase):
         super().__init__(worker_id=_worker_id_for(config.node_id, worker_offset))
         self.config = config
         self._connector = connector
+        self._conn_sem = threading.BoundedSemaphore(max(1, int(config.max_connections)))
         self._init_lock = threading.Lock()
         self._ensure_schema()
 
@@ -741,14 +747,20 @@ class MySqlAssetStore(AssetStoreBase):
             cursorclass=pymysql.cursors.DictCursor,
         )
 
-    def _ensure_schema(self) -> None:
-        with self._init_lock:
+    @contextmanager
+    def _connection(self):
+        with self._conn_sem:
             conn = self._connect()
             try:
-                with conn.cursor() as cur:
-                    cur.execute(_MYSQL_SCHEMA_SQL)
+                yield conn
             finally:
                 conn.close()
+
+    def _ensure_schema(self) -> None:
+        with self._init_lock:
+            with self._connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(_MYSQL_SCHEMA_SQL)
 
     def _fetch_latest(self, cur, asset_key: str) -> dict | None:
         cur.execute(
@@ -762,16 +774,12 @@ class MySqlAssetStore(AssetStoreBase):
         return self._row_to_dict(cur.fetchone())
 
     def get(self, asset_key: str) -> dict | None:
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             with conn.cursor() as cur:
                 return self._fetch_latest(cur, asset_key)
-        finally:
-            conn.close()
 
     def list_by_key(self, asset_key: str, *, limit: int = 100) -> list[dict]:
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT * FROM `cad_assets` WHERE `asset_key` = %s ORDER BY `id` ASC LIMIT %s",
@@ -779,15 +787,12 @@ class MySqlAssetStore(AssetStoreBase):
                 )
                 rows = cur.fetchall() or []
                 return [r for r in (self._row_to_dict(row) for row in rows) if r is not None]
-        finally:
-            conn.close()
 
     def get_many(self, asset_keys: list[str]) -> dict[str, dict]:
         unique_keys = [k for k in dict.fromkeys(asset_keys) if k]
         if not unique_keys:
             return {}
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             result: dict[str, dict] = {}
             chunk_size = 400
             with conn.cursor() as cur:
@@ -811,8 +816,6 @@ class MySqlAssetStore(AssetStoreBase):
                         if rec is not None:
                             result[rec["key"]] = rec
             return result
-        finally:
-            conn.close()
 
     def _insert_row(
         self,
@@ -871,8 +874,7 @@ class MySqlAssetStore(AssetStoreBase):
         build_ms: int = 0,
         error_msg: str = "",
     ) -> dict:
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             with conn.cursor() as cur:
                 return self._insert_row(
                     cur,
@@ -887,8 +889,6 @@ class MySqlAssetStore(AssetStoreBase):
                     build_ms=build_ms,
                     error_msg=error_msg,
                 )
-        finally:
-            conn.close()
 
     def mark_building(
         self,
@@ -899,8 +899,7 @@ class MySqlAssetStore(AssetStoreBase):
         oss_url: str = "",
         step_bytes: int = 0,
     ) -> dict:
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             now_str = _now_dt_str()
             with conn.cursor() as cur:
                 updated = cur.execute(
@@ -950,8 +949,6 @@ class MySqlAssetStore(AssetStoreBase):
                     build_ms=0,
                     error_msg="",
                 )
-        finally:
-            conn.close()
 
     def mark_ready(
         self,
@@ -967,8 +964,7 @@ class MySqlAssetStore(AssetStoreBase):
         component_count: int = 0,  # noqa: ARG002
         has_source: bool = True,  # noqa: ARG002
     ) -> dict:
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             now_str = _now_dt_str()
             with conn.cursor() as cur:
                 updated = cur.execute(
@@ -1015,8 +1011,6 @@ class MySqlAssetStore(AssetStoreBase):
                     build_ms=build_ms,
                     error_msg="",
                 )
-        finally:
-            conn.close()
 
     def mark_failed(
         self,
@@ -1028,8 +1022,7 @@ class MySqlAssetStore(AssetStoreBase):
         error_code: str = "",
         error_msg: str = "",
     ) -> dict:
-        conn = self._connect()
-        try:
+        with self._connection() as conn:
             now_str = _now_dt_str()
             formatted_err = _format_error_msg(error_code, error_msg)
             with conn.cursor() as cur:
@@ -1070,8 +1063,6 @@ class MySqlAssetStore(AssetStoreBase):
                     build_ms=0,
                     error_msg=formatted_err,
                 )
-        finally:
-            conn.close()
 
 
 # Backward-compatible alias used by unit tests and direct SQLite callers.

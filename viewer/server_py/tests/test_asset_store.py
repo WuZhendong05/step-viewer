@@ -247,6 +247,50 @@ class AssetStoreTest(unittest.TestCase):
             store.mark_building(k, schema_tag="v4_t2_e1", file_name="part.step", step_bytes=500)
             self.assertEqual(len(store.list_by_key(k)), 1)
 
+    def test_mysql_connection_semaphore_caps_concurrency(self):
+        import concurrent.futures
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backing = os.path.join(tmpdir, "fake_mysql_sem.db")
+            guard = threading.Lock()
+            active = 0
+            peak = 0
+
+            class _TrackedConn(_FakeMySqlConn):
+                def __init__(self, db_path: str) -> None:
+                    nonlocal active, peak
+                    with guard:
+                        active += 1
+                        peak = max(peak, active)
+                    time.sleep(0.02)
+                    super().__init__(db_path)
+
+                def close(self):
+                    nonlocal active
+                    super().close()
+                    with guard:
+                        active -= 1
+
+            cfg = asset_store.MysqlConfig(
+                host="127.0.0.1",
+                database="step_viewer",
+                user="step_viewer",
+                max_connections=3,
+            )
+            store = asset_store.MySqlAssetStore(cfg, connector=lambda: _TrackedConn(backing))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                list(pool.map(lambda i: store.get(f"{i:064x}"), range(18)))
+            self.assertLessEqual(peak, 3)
+            self.assertGreaterEqual(peak, 2)
+
+    def test_http_servers_raise_listen_backlog(self):
+        from server_py import api_server, server
+
+        self.assertGreaterEqual(api_server._HighConcurrencyHTTPServer.request_queue_size, 256)
+        self.assertGreaterEqual(server._HighConcurrencyHTTPServer.request_queue_size, 256)
+
 
 if __name__ == "__main__":
     unittest.main()

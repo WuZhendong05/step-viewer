@@ -1354,6 +1354,11 @@ class Handler(BaseHTTPRequestHandler):
 
 # --- entry point -------------------------------------------------------------
 
+class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 256
+    daemon_threads = True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Standalone CAD upload API for internal business systems",
@@ -1421,7 +1426,7 @@ def main(argv=None):
             print(f"WARNING: advertised viewer {viewer_url} is not reachable; "
                   f"returned URLs will not open until it is", file=sys.stderr)
 
-    httpd = ThreadingHTTPServer((args.host, _Ctx.port), Handler)
+    httpd = _HighConcurrencyHTTPServer((args.host, _Ctx.port), Handler)
 
     def _start_optional_cache_pruner() -> None:
         raw_gb = os.environ.get("VIEWER_GLB_CACHE_MAX_GB", "").strip()
