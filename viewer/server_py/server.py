@@ -36,16 +36,22 @@ from urllib.parse import urlsplit, parse_qs, unquote
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from server_py import asset_pipeline
+    from server_py import asset_store as asset_store_mod
     from server_py import backend as backend_mod
     from server_py import cadgen_bridge
+    from server_py import object_store as object_store_mod
     from server_py import server_info as server_info_mod
     from server_py import encoding as enc
     from server_py import timing as timing_mod
     from server_py import worker_client
     from server_py.content_types import content_type_for_static_asset
 else:
+    from . import asset_pipeline
+    from . import asset_store as asset_store_mod
     from . import backend as backend_mod
     from . import cadgen_bridge
+    from . import object_store as object_store_mod
     from . import server_info as server_info_mod
     from . import encoding as enc
     from . import timing as timing_mod
@@ -81,6 +87,26 @@ class _Ctx:
     port = server_info_mod.DEFAULT_VIEWER_PORT
     host = server_info_mod.DEFAULT_VIEWER_HOST
     debug = False
+    object_store = None
+    asset_store = None
+    oss_config_file = ""
+    asset_build_runner = None
+
+
+def _get_object_store() -> object_store_mod.OssObjectStore | None:
+    if _Ctx.object_store is not None:
+        return _Ctx.object_store
+    if _Ctx.oss_config_file:
+        cfg = object_store_mod.load_oss_config(_Ctx.oss_config_file)
+        _Ctx.object_store = object_store_mod.OssObjectStore(cfg) if cfg is not None else None
+        return _Ctx.object_store
+    return object_store_mod.get_default_object_store()
+
+
+def _get_asset_store() -> asset_store_mod.AssetStore:
+    if _Ctx.asset_store is not None:
+        return _Ctx.asset_store
+    return asset_store_mod.get_asset_store(backend_mod._link_upload_root())
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -124,7 +150,7 @@ def _resolve_task_dir(task_id: str) -> str:
 
 
 def _server_info(root_dir: str = "") -> dict:
-    return server_info_mod.build_viewer_server_info(
+    info = server_info_mod.build_viewer_server_info(
         root_dir=root_dir or "",
         port=_Ctx.port,
         host=_Ctx.host,
@@ -133,6 +159,15 @@ def _server_info(root_dir: str = "") -> dict:
         server_mode="serve",
         server_features=LOCAL_SERVER_FEATURES,
     )
+    info["schemaTag"] = asset_pipeline.current_schema_tag()
+    obj_store = _get_object_store()
+    if obj_store is not None:
+        info["ossAssetsEnabled"] = True
+        info["ossPublicBaseUrl"] = obj_store.public_base_url
+    else:
+        info["ossAssetsEnabled"] = False
+        info["ossPublicBaseUrl"] = ""
+    return info
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -220,6 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/__cad/resolve":
                 task = q.get("task", "")
                 self._send_json(200, {"task": task, "dir": _resolve_task_dir(task)})
+            elif path == "/__cad/asset-status":
+                self._asset_status(q)
             elif path == "/__cad/bootstrap":
                 root_dir = self._root_dir(q)
                 data = _Ctx.backend.read_bootstrap(
@@ -260,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/__cad/artifact":
                 self._artifact_build(q)
+            elif path == "/__cad/asset-ensure":
+                self._asset_ensure(q)
             elif path == "/__cad/link":
                 payload = self._read_json_body()
                 host = self.headers.get("host") or ""
@@ -549,6 +588,81 @@ class Handler(BaseHTTPRequestHandler):
             file=(q.get("file") or "")[:28],
         )
 
+    def _asset_status(self, q):
+        obj_store = _get_object_store()
+        if obj_store is None:
+            self._send_json(503, {"ok": False, "error": "object store not configured"})
+            return
+        try:
+            key = object_store_mod.validate_asset_key(q.get("key", ""))
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        status, rec = asset_pipeline.resolve_asset_status(
+            key, obj_store=obj_store, store=_get_asset_store()
+        )
+        if status == "not_found":
+            self._send_json(404, {"ok": False, "key": key, "status": "not_found", "error": "asset not found"})
+            return
+        schema_tag = asset_pipeline.current_schema_tag()
+        payload = {
+            "ok": status != "failed",
+            "key": key,
+            "status": status,
+            "schemaTag": schema_tag,
+            "fileName": (rec or {}).get("fileName") or "",
+        }
+        if status == "failed":
+            payload["errorCode"] = (rec or {}).get("errorCode") or "build_failed"
+            payload["error"] = (rec or {}).get("errorMsg") or "asset build failed"
+        else:
+            payload["packageBaseUrl"] = obj_store.public_package_base_url(key, schema_tag)
+            if status == "stale":
+                payload["hasSource"] = True
+        self._send_json(200, payload)
+
+    def _asset_ensure(self, q):
+        obj_store = _get_object_store()
+        if obj_store is None:
+            self._send_json(503, {"ok": False, "error": "object store not configured"})
+            return
+        raw_key = q.get("key", "")
+        try:
+            key = object_store_mod.validate_asset_key(raw_key)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        # Drain any small JSON body cleanly to keep HTTP/1.1 keep-alive aligned.
+        try:
+            length = int(self.headers.get("content-length", "0") or "0")
+        except ValueError:
+            length = 0
+        if 0 < length <= 65536:
+            self.rfile.read(length)
+        store = _get_asset_store()
+        priority = 1 if q.get("priority", "") == "prewarm" else 0
+        claim = q.get("claim", "") == "1"
+        file_name = q.get("fileName", "")
+        res = asset_pipeline.ensure_asset_package(
+            key,
+            obj_store=obj_store,
+            store=store,
+            file_name=file_name,
+            priority=priority,
+            claim=claim,
+            runner=_Ctx.asset_build_runner,
+        )
+        status_name = res.get("status")
+        if status_name == "ready":
+            code = 200
+        elif status_name == "building":
+            code = 202
+        elif status_name == "not_found":
+            code = 404
+        else:
+            code = 500
+        self._send_json(code, res)
+
     def _cad_inject(self, q):
         """POST /__cad/inject?task=&file= — ensure the render package for a landed
         STEP carries the stepEntityId column WITHOUT rebuilding the GLB. Idempotent:
@@ -603,6 +717,9 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=server_info_mod.DEFAULT_VIEWER_PORT)
     parser.add_argument("--host", default=server_info_mod.DEFAULT_VIEWER_HOST)
     parser.add_argument("--dist-root", default="", help="built SPA dist directory (serve mode)")
+    parser.add_argument("--oss-config-file",
+                        default=os.environ.get("VIEWER_OSS_CONFIG_FILE", ""),
+                        help="optional path to OSS JSON config (default: auto-discover secrets/oss.json)")
     parser.add_argument("--debug", action="store_true",
                         help="return full error detail to clients (development only)")
     args = parser.parse_args(argv)
@@ -623,6 +740,9 @@ def main(argv=None):
     _Ctx.port = server_info_mod.normalize_viewer_port(args.port)
     _Ctx.host = args.host
     _Ctx.debug = bool(args.debug)
+    _Ctx.oss_config_file = (args.oss_config_file or "").strip()
+    _Ctx.object_store = None
+    _Ctx.asset_store = None
 
     if not _is_loopback_host(args.host):
         print(

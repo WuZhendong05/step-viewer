@@ -36,8 +36,14 @@ const sdfCache = new Map();
 const GIT_LFS_POINTER_PREFIX = "version https://git-lfs.github.com/spec/v1";
 const GIT_LFS_POINTER_SCAN_BYTES = 512;
 
+function remoteFetchOptions(url, signal) {
+  return /^https?:\/\//i.test(String(url || ""))
+    ? { signal, mode: "cors", referrerPolicy: "no-referrer" }
+    : { signal };
+}
+
 async function fetchJson(url, { signal } = {}) {
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, remoteFetchOptions(url, signal));
   if (!response.ok) {
     throw fetchError(url, response);
   }
@@ -45,7 +51,7 @@ async function fetchJson(url, { signal } = {}) {
 }
 
 async function fetchText(url, { signal } = {}) {
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, remoteFetchOptions(url, signal));
   if (!response.ok) {
     throw fetchError(url, response);
   }
@@ -53,7 +59,7 @@ async function fetchText(url, { signal } = {}) {
 }
 
 async function fetchArrayBuffer(url, { signal } = {}) {
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, remoteFetchOptions(url, signal));
   if (!response.ok) {
     throw fetchError(url, response);
   }

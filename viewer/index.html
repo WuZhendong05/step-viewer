@@ -30,8 +30,14 @@
       (function () {
         try {
           var params = new URLSearchParams(window.location.search || "");
+          var key = (params.get("key") || "").trim();
           var task = (params.get("task") || "").trim();
-          if (task && typeof window.fetch === "function") {
+          if (key && typeof window.fetch === "function") {
+            window.__cadServerInfoPromise = window
+              .fetch("/__cad/server", { cache: "no-store" })
+              .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
+              .catch(function () { return null; });
+          } else if (task && typeof window.fetch === "function") {
             window.__cadBootstrapPromise = window
               .fetch("/__cad/bootstrap" + window.location.search, { cache: "no-store" })
               .then(function (resp) { return resp && resp.ok ? resp.json() : null; })

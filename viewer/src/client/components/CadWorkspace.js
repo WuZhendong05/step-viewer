@@ -279,9 +279,13 @@ import { checkMoveIt2ServerLive, moveit2ServerEnabled, requestMoveIt2Server } fr
 import {
   consumeBootstrapFeaturesPayload,
   peekBootstrapServerInfo,
+  readActiveAssetKey,
   readActiveCadDir,
+  readActiveFeatureScope,
+  readActiveFeaturesUrl,
   readActiveTask,
-  requestArtifactStatus
+  requestArtifactStatus,
+  resolveActiveAssetFeaturesUrl
 } from "../workbench/cadManifestStore.js";
 import {
   FILE_STATUS_LEVELS,
@@ -416,8 +420,8 @@ function readDirectorySessionState(viewportWidth = readViewerViewportWidth()) {
 
 function readInitialFileSheetOpen() {
   const cadParam = readCadParam();
-  const hasFeaturesParam = Boolean(readFeaturesParam());
-  const isInitialStepUrl = Boolean(readActiveTask() || /\.(step|stp)$/i.test(String(cadParam || "").trim()));
+  const hasFeaturesParam = Boolean(readFeaturesParam() || readActiveFeatureScope() || readActiveFeaturesUrl());
+  const isInitialStepUrl = Boolean(readActiveTask() || readActiveAssetKey() || /\.(step|stp)$/i.test(String(cadParam || "").trim()));
   if (isInitialStepUrl) {
     return hasFeaturesParam && shouldCadWorkspaceDefaultFileSettingsOpen(readViewerViewportWidth());
   }
@@ -965,9 +969,9 @@ export default function CadWorkspace({
   const manifestEntries = Array.isArray(manifestEntriesProp) ? manifestEntriesProp : [];
   const catalogEntries = manifestEntries;
   const explicitFileParam = readCadParam();
-  // Single-file preview mode: the URL names an exact ?file=, so the backend returns
-  // just that entry (no directory scan) and the file-tree sidebar stays hidden.
-  const singleFileMode = Boolean(explicitFileParam);
+  // Single-file preview mode: the URL names an exact ?file= or an OSS asset ?key=,
+  // so there is only one model and the file-tree sidebar stays hidden.
+  const singleFileMode = Boolean(explicitFileParam || readActiveAssetKey());
   const catalogRootDir = String(activeDir || "").trim();
   const [query, setQuery] = useState("");
   const initialFileViewerDirectoryStateRef = useRef(null);
@@ -4647,9 +4651,9 @@ export default function CadWorkspace({
     referenceState.referenceHash === buildReferenceCacheKey(selectedEntry) &&
     (referenceState.loadedTopologyKey || "*") === requestedTopologyKey;
   const selectedSelectorRuntime = selectedReferencesMatch ? referenceState?.selectorRuntime || null : null;
-  // Feature recognition (方案2): URL ?features=<path> 指向外部识别结果 JSON；
-  // relatedEntityIds 是 STEP 实体 id，通过 GLB 拓扑的 stepEntityId 列关联到组件面。
-  const featuresFileParam = readFeaturesParam();
+  // Feature recognition (方案2): URL ?features=<path>、?featureScope=<scope> 或 ?featuresUrl=<https://...>
+  // 指向外部识别结果 JSON；relatedEntityIds 是 STEP 实体 id，通过 GLB 拓扑的 stepEntityId 列关联到组件面。
+  const featuresFileParam = readFeaturesParam() || resolveActiveAssetFeaturesUrl(viewerServerInfo);
   const [featureRecognitionPayload, setFeatureRecognitionPayload] = useState(null);
   const [featureRecognitionError, setFeatureRecognitionError] = useState("");
   const [featureRecognitionLoading, setFeatureRecognitionLoading] = useState(false);
@@ -4671,12 +4675,15 @@ export default function CadWorkspace({
       };
     }
     setFeatureRecognitionLoading(true);
+    const isRemoteFeaturesUrl = /^https?:\/\//i.test(featuresFileParam);
     // Task mode: ?features= is a task-relative name; drive the asset read by ?task=.
     const activeTask = readActiveTask();
-    const url = activeTask && featuresFileParam && !/^([A-Za-z]:[\\/]|\/)/.test(featuresFileParam)
-      ? `/__cad/asset?task=${encodeURIComponent(activeTask)}&file=${encodeURIComponent(featuresFileParam)}`
-      : `/__cad/asset?file=${encodeURIComponent(featuresFileParam)}`;
-    fetch(url)
+    const url = isRemoteFeaturesUrl
+      ? featuresFileParam
+      : activeTask && featuresFileParam && !/^([A-Za-z]:[\\/]|\/)/.test(featuresFileParam)
+        ? `/__cad/asset?task=${encodeURIComponent(activeTask)}&file=${encodeURIComponent(featuresFileParam)}`
+        : `/__cad/asset?file=${encodeURIComponent(featuresFileParam)}`;
+    fetch(url, isRemoteFeaturesUrl ? { mode: "cors", referrerPolicy: "no-referrer" } : undefined)
       .then((response) => {
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
@@ -4842,7 +4849,8 @@ export default function CadWorkspace({
       externalReadySentRef.current = true;
       postToHost(buildReadyMessage({
         taskId: readActiveTask() || "",
-        file: readCadParam() || selectedEntry?.urlPath || ""
+        assetKey: readActiveAssetKey() || "",
+        file: readCadParam() || selectedEntry?.urlPath || selectedEntry?.file || ""
       }));
     }
     flushPendingExternalHighlight();

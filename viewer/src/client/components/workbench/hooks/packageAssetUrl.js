@@ -38,6 +38,16 @@ export function resolvePackageAssetUrl(packageAssetUrl, relPath) {
   if (!base || !ref) {
     return "";
   }
+  // Direct HTTP(S) package base URL (e.g. Shenzhen OSS public package prefix):
+  //   https://<bucket>.oss-cn-shenzhen.aliyuncs.com/<prefix>/assets/<key>/pkg/<schemaTag>
+  if (/^https?:\/\//i.test(base)) {
+    const parsed = new URL(base);
+    if (!parsed.searchParams.get("file")) {
+      const basePath = parsed.pathname.replace(/\/+$/, "") || "/";
+      const resolvedPath = resolvePackageDirRef(basePath, ref);
+      return `${parsed.origin}${resolvedPath}${parsed.search}`;
+    }
+  }
   // Repoint `file` at the resolved sub-asset path while preserving `dir`/`v`. Appending to the
   // query string would leave `file` at the directory.
   const parsed = new URL(base, URL_RESOLUTION_BASE);

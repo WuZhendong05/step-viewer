@@ -37,6 +37,24 @@ test("resolvePackageAssetUrl repoints the file param on query-style (local-fs) U
   assert.notEqual(descriptor.searchParams.get("file"), "/models/step/parts/__cadgen__/models/part.step");
 });
 
+test("resolvePackageAssetUrl resolves direct HTTP(S) OSS package base URLs", () => {
+  const ossBase =
+    "https://yhd-service-partfiltering-prod.oss-cn-shenzhen.aliyuncs.com/cad-viewer-dev/assets/abc12345/pkg/v4_t1_e1";
+
+  assert.equal(
+    resolvePackageAssetUrl(ossBase, "assembly.json"),
+    `${ossBase}/assembly.json`
+  );
+  assert.equal(
+    resolvePackageAssetUrl(`${ossBase}/`, "components/7e4f.glb"),
+    `${ossBase}/components/7e4f.glb`
+  );
+  assert.equal(
+    resolvePackageAssetUrl(ossBase, "./components/7e4f.glb"),
+    `${ossBase}/components/7e4f.glb`
+  );
+});
+
 test("resolvePackageAssetUrl returns empty for missing inputs", () => {
   assert.equal(resolvePackageAssetUrl("", "assembly.json"), "");
   assert.equal(resolvePackageAssetUrl("/__cad/asset?file=%2Fx", ""), "");

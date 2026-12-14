@@ -70,23 +70,30 @@ import secrets
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from server_py import asset_pipeline
+    from server_py import asset_store as asset_store_mod
     from server_py import backend as backend_mod
     from server_py import cache_store
+    from server_py import object_store as object_store_mod
     from server_py import server_info as server_info_mod
     from server_py import timing as timing_mod
     from server_py.encoding import compact_json, url_search_params_encode
 else:
+    from . import asset_pipeline
+    from . import asset_store as asset_store_mod
     from . import backend as backend_mod
     from . import cache_store
+    from . import object_store as object_store_mod
     from . import server_info as server_info_mod
     from . import timing as timing_mod
     from .encoding import compact_json, url_search_params_encode
@@ -106,6 +113,10 @@ _URL_BLOCKED_NETWORKS = (
 _JOB_RE = re.compile(r"^/api/v1/jobs/([^/]+)$")
 # "attach features later": POST the raw feature-recognition JSON to an existing job.
 _JOB_FEATURES_RE = re.compile(r"^/api/v1/jobs/([^/]+)/features$")
+_ASSET_RE = re.compile(r"^/api/v1/assets/([^/]+)$")
+_ASSET_FEATURES_RE = re.compile(r"^/api/v1/assets/([^/]+)/features(?:/([^/]+))?$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_MAX_BATCH_STATUS_KEYS = 500
 
 
 class _Ctx:
@@ -123,6 +134,9 @@ class _Ctx:
     prewarm_executor = None
     url_allow_rules: list = []
     url_timeout = DEFAULT_URL_TIMEOUT
+    object_store = None
+    asset_store = None
+    oss_config_file = ""
 
 
 # --- job store ---------------------------------------------------------------
@@ -531,7 +545,7 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _url_landing_name(url: str, declared: str, explicit: str) -> str:
+def _url_landing_name(url: str, declared: str, explicit: str, *, fallback_name: str = "") -> str:
     """Choose the landing name: explicit stepName > URL basename > Content-Disposition.
 
     Each candidate must carry a .step/.stp extension to win — a URL whose last path
@@ -547,6 +561,8 @@ def _url_landing_name(url: str, declared: str, explicit: str) -> str:
     if explicit:
         raise _UrlFetchError("url_name_invalid",
                              f"stepName {explicit!r} does not end in .step/.stp")
+    if fallback_name:
+        return fallback_name
     raise _UrlFetchError("url_name_unknown",
                          "cannot determine a .step/.stp file name from the URL; pass stepName")
 
@@ -558,7 +574,13 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _download_step(url: str, dest_dir: str, explicit_name: str) -> tuple[str, str]:
+def _download_step(
+    url: str,
+    dest_dir: str,
+    explicit_name: str,
+    *,
+    fallback_name: str = "",
+) -> tuple[str, str]:
     """Stream a stepUrl into ``dest_dir/.tmp-fetch-*``; return (temp_path, landing_name).
 
     Opens a single GET request (saving the extra HEAD RTT), checks Content-Length
@@ -589,7 +611,7 @@ def _download_step(url: str, dest_dir: str, explicit_name: str) -> tuple[str, st
                 declared_name = resp_headers.get_filename() or ""
             else:
                 declared_name = ""
-            name = _url_landing_name(url, declared_name, explicit_name)
+            name = _url_landing_name(url, declared_name, explicit_name, fallback_name=fallback_name)
             with open(tmp_path, "wb") as handle:
                 while True:
                     if time.monotonic() > deadline:
@@ -643,6 +665,155 @@ def _task_viewer_url(task_id: str, file: str, features: str) -> str:
     if features:
         query.append(("features", features))
     return f"http://{_viewer_authority()}/?" + url_search_params_encode(query)
+
+
+def _asset_embed_url(asset_key: str, *, feature_scope: str = "") -> str:
+    query = [("key", asset_key)]
+    if feature_scope:
+        query.append(("featureScope", feature_scope))
+    return f"http://{_viewer_authority()}/embed?" + url_search_params_encode(query)
+
+
+def _get_object_store() -> object_store_mod.OssObjectStore | None:
+    if _Ctx.object_store is not None:
+        return _Ctx.object_store
+    if _Ctx.oss_config_file:
+        cfg = object_store_mod.load_oss_config(_Ctx.oss_config_file)
+        _Ctx.object_store = object_store_mod.OssObjectStore(cfg) if cfg is not None else None
+        return _Ctx.object_store
+    return object_store_mod.get_default_object_store()
+
+
+def _get_asset_store() -> asset_store_mod.AssetStore:
+    if _Ctx.asset_store is not None:
+        return _Ctx.asset_store
+    return asset_store_mod.get_asset_store(backend_mod._link_upload_root())
+
+
+def _is_verbose_query(query_str: str) -> bool:
+    if not query_str:
+        return False
+    values = parse_qs(query_str).get("verbose") or []
+    return any(str(v).strip().lower() in {"1", "true", "yes"} for v in values)
+
+
+def _asset_payload(
+    record: dict,
+    obj_store: object_store_mod.OssObjectStore,
+    *,
+    schema_tag: str,
+    status_override: str | None = None,
+    dedup: bool | None = None,
+    features_url: str = "",
+    feature_scope: str = "",
+    verbose: bool = False,
+    include_key: bool = True,
+) -> dict:
+    key = record["key"]
+    status = status_override or record.get("status") or "building"
+    payload: dict = {}
+    if include_key:
+        payload["key"] = key
+    payload["status"] = status
+    payload["embedUrl"] = _asset_embed_url(key, feature_scope=feature_scope)
+    if status == "failed":
+        err = str(record.get("errorMsg") or record.get("errorCode") or "asset build failed").strip()
+        if err:
+            payload["error"] = err
+    if verbose:
+        payload.update(
+            {
+                "schemaTag": schema_tag,
+                "fileName": record.get("fileName") or "",
+                "packageBaseUrl": obj_store.public_package_base_url(key, schema_tag),
+                "stepBytes": int(record.get("stepBytes") or 0),
+                "glbBytes": int(record.get("glbBytes") or 0),
+                "glbGzBytes": int(record.get("glbGzBytes") or 0),
+                "componentCount": int(record.get("componentCount") or 0),
+                "hasSource": bool(record.get("hasSource")),
+                "errorCode": record.get("errorCode") or "",
+                "errorMsg": record.get("errorMsg") or "",
+                "createdAt": record.get("createdAt"),
+                "updatedAt": record.get("updatedAt"),
+            }
+        )
+        if status == "stale":
+            payload["needsRebuild"] = True
+        if dedup is not None:
+            payload["dedup"] = bool(dedup)
+        if features_url:
+            payload["featuresUrl"] = features_url
+    return payload
+
+
+def _trigger_asset_build(
+    asset_key: str,
+    *,
+    file_name: str = "",
+    priority: str = "prewarm",
+) -> dict:
+    """Trigger the viewer server's warm worker pool to build and upload the asset."""
+    store = _get_asset_store()
+    schema_tag = cache_store._schema_tag()
+    base = _Ctx.prewarm_url or f"http://{_viewer_authority()}"
+    qs = url_search_params_encode(
+        [
+            ("key", asset_key),
+            ("claim", "1"),
+            ("priority", priority),
+            ("fileName", file_name),
+        ]
+    )
+    url = f"{base}/__cad/asset-ensure?{qs}"
+    req = urllib.request.Request(url, data=b"{}", method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        t0 = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=_Ctx.prewarm_timeout) as resp:
+            raw = resp.read()
+        payload = json.loads(raw.decode("utf-8") or "{}")
+        timing_mod.log_timing(
+            "asset_prewarm",
+            key=asset_key[:12],
+            total=time.perf_counter() - t0,
+            status=payload.get("status"),
+        )
+        if not payload.get("ok") and payload.get("status") != "ready":
+            err = str(payload.get("error") or payload.get("status") or "asset build failed")
+            store.mark_failed(
+                asset_key,
+                schema_tag=schema_tag,
+                file_name=file_name,
+                error_code=str(payload.get("errorCode") or "build_failed"),
+                error_msg=err,
+            )
+        return payload
+    except urllib.error.HTTPError as exc:
+        body_text = ""
+        try:
+            body_text = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            pass
+        err = f"viewer asset-ensure HTTP {exc.code}: {body_text}"
+        print(f"asset build {asset_key[:12]} failed: {err}", file=sys.stderr)
+        store.mark_failed(
+            asset_key,
+            schema_tag=schema_tag,
+            file_name=file_name,
+            error_code="viewer_http_error",
+            error_msg=err,
+        )
+        return {"ok": False, "key": asset_key, "status": "failed", "error": err}
+    except Exception as exc:  # noqa: BLE001
+        print(f"asset build {asset_key[:12]} failed: {exc}", file=sys.stderr)
+        store.mark_failed(
+            asset_key,
+            schema_tag=schema_tag,
+            file_name=file_name,
+            error_code="viewer_unreachable",
+            error_msg=str(exc),
+        )
+        return {"ok": False, "key": asset_key, "status": "failed", "error": str(exc)}
 
 
 def _prewarm_payload_ok(payload) -> bool:
@@ -856,12 +1027,26 @@ class Handler(BaseHTTPRequestHandler):
                         "stepName?, features?)",
                         "GET  /api/v1/jobs/{jobId}",
                         "POST /api/v1/jobs/{jobId}/features   (raw feature JSON body; attach later)",
+                        "POST /api/v1/assets   (json: {stepUrl, featureScope?, features?})",
+                        "GET  /api/v1/assets/{key}",
+                        "POST /api/v1/assets/batch-status   (json: {keys: [...]})",
+                        "PUT  /api/v1/assets/{key}/features[/{scope}]   (raw feature JSON body)",
                         "GET  /healthz",
                     ],
                     "auth": "Authorization: Bearer <api-key>",
                     "statuses": ["received", "fetching", "landed", "failed"],
                     "urlFetch": "enabled" if _Ctx.url_allow_rules else "disabled",
+                    "ossAssets": "enabled" if _get_object_store() is not None else "disabled",
                 })
+                return
+            asset_match = _ASSET_RE.match(parts.path)
+            if asset_match:
+                if not self._require_auth():
+                    return
+                self._handle_get_asset(
+                    unquote(asset_match.group(1)),
+                    verbose=_is_verbose_query(parts.query),
+                )
                 return
             match = _JOB_RE.match(parts.path)
             if match:
@@ -929,9 +1114,336 @@ class Handler(BaseHTTPRequestHandler):
             "viewerUrl": url,
         })
 
+    def _handle_get_asset(self, raw_key: str, *, verbose: bool = False) -> None:
+        obj_store = _get_object_store()
+        if obj_store is None:
+            self._send_json(503, {"error": "object store not configured"})
+            return
+        try:
+            key = object_store_mod.validate_asset_key(raw_key)
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        status, rec = asset_pipeline.resolve_asset_status(
+            key, obj_store=obj_store, store=_get_asset_store()
+        )
+        if status == "not_found" or rec is None:
+            self._send_json(404, {"error": "asset not found"})
+            return
+        self._send_json(
+            200,
+            _asset_payload(
+                rec,
+                obj_store,
+                schema_tag=cache_store._schema_tag(),
+                status_override=status,
+                verbose=verbose,
+            ),
+        )
+
+    def _handle_batch_asset_status(self, *, verbose: bool = False) -> None:
+        obj_store = _get_object_store()
+        if obj_store is None:
+            self._send_json(503, {"error": "object store not configured"})
+            return
+        body = self._read_body()
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            self._send_json(400, {"error": f"invalid JSON body: {exc}"})
+            return
+        if not isinstance(data, dict) or not isinstance(data.get("keys"), list):
+            self._send_json(400, {"error": "JSON body must include a 'keys' list"})
+            return
+        raw_keys = data["keys"]
+        if len(raw_keys) > _MAX_BATCH_STATUS_KEYS:
+            self._send_json(400, {"error": f"at most {_MAX_BATCH_STATUS_KEYS} keys per batch"})
+            return
+        keys: list[str] = []
+        for item in raw_keys:
+            try:
+                keys.append(object_store_mod.validate_asset_key(str(item)))
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+        store = _get_asset_store()
+        schema_tag = cache_store._schema_tag()
+        found = store.get_many(keys)
+        items: dict[str, dict] = {}
+        missing: list[str] = []
+        for key in dict.fromkeys(keys):
+            rec = found.get(key)
+            if rec is None:
+                missing.append(key)
+            else:
+                status_override = (
+                    "stale"
+                    if rec.get("status") == "ready" and rec.get("schemaTag") != schema_tag
+                    else None
+                )
+                items[key] = _asset_payload(
+                    rec,
+                    obj_store,
+                    schema_tag=schema_tag,
+                    status_override=status_override,
+                    verbose=verbose,
+                    include_key=verbose,
+                )
+        resp_body: dict = {"items": items, "missing": missing}
+        if verbose:
+            resp_body["schemaTag"] = schema_tag
+        self._send_json(200, resp_body)
+
+    def _handle_put_asset_features(
+        self,
+        raw_key: str,
+        raw_scope: str | None,
+        *,
+        verbose: bool = False,
+    ) -> None:
+        obj_store = _get_object_store()
+        if obj_store is None:
+            self._send_json(503, {"error": "object store not configured"})
+            return
+        try:
+            key = object_store_mod.validate_asset_key(raw_key)
+            scope = object_store_mod.validate_feature_scope(raw_scope or "default")
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        body = self._read_body()
+        _validate_features_json(body)
+        uploaded = obj_store.upload_features(key, scope, body)
+        resp_body: dict = {
+            "key": key,
+            "scope": scope,
+            "embedUrl": _asset_embed_url(key, feature_scope=scope),
+        }
+        if verbose:
+            resp_body["featuresUrl"] = uploaded["url"]
+            resp_body["bytes"] = uploaded["bytes"]
+        self._send_json(200, resp_body)
+
+    def _handle_create_asset(self, *, verbose: bool = False) -> None:
+        obj_store = _get_object_store()
+        if obj_store is None:
+            self._send_json(503, {"error": "object store not configured"})
+            return
+        body = self._read_body()
+        ctype = (self.headers.get("content-type") or "").strip()
+        ctype_lower = ctype.lower()
+
+        file_sha256 = ""
+        feature_scope = "default"
+        features_bytes: bytes | None = None
+        wait_for_build = False
+
+        if ctype_lower.startswith("application/json"):
+            try:
+                payload = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ValueError(f"invalid JSON body: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("JSON body must be an object")
+            step_url = str(payload.get("stepUrl") or "").strip()
+            if not step_url:
+                raise ValueError("JSON body requires 'stepUrl'")
+            source = {"mode": "url", "url": step_url, "name": ""}
+            explicit_name = str(payload.get("stepName") or "").strip()
+            if explicit_name:
+                source["name"] = backend_mod.normalise_step_name(explicit_name)
+            file_sha256 = str(payload.get("fileSha256") or "").strip().lower()
+            feature_scope = str(payload.get("featureScope") or "default").strip() or "default"
+            wait_for_build = bool(payload.get("wait"))
+            if "features" in payload and payload["features"] is not None:
+                raw_feat = payload["features"]
+                if isinstance(raw_feat, str):
+                    features_bytes = raw_feat.encode("utf-8")
+                else:
+                    features_bytes = json.dumps(raw_feat, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        else:
+            fields = _parse_multipart_form(body, ctype)
+            source = _resolve_step_source(fields)
+            explicit_name = _field_text(fields, "stepName")
+            if source["mode"] == "url" and explicit_name:
+                source["name"] = backend_mod.normalise_step_name(explicit_name)
+            file_sha256 = _field_text(fields, "fileSha256").lower()
+            feature_scope = _field_text(fields, "featureScope") or "default"
+            wait_text = _field_text(fields, "wait").lower()
+            wait_for_build = wait_text in {"1", "true", "yes"}
+            feat = fields.get("features")
+            features_bytes = feat[1] if feat and feat[1] else None
+
+        if file_sha256 and not _SHA256_HEX_RE.match(file_sha256):
+            raise ValueError("fileSha256 must be a 64-character hex string")
+        if features_bytes is not None:
+            feature_scope = object_store_mod.validate_feature_scope(feature_scope)
+            _validate_features_json(features_bytes)
+
+        if source["mode"] == "file":
+            _validate_step(source["name"], source["data"])
+        else:
+            _check_url(source["url"])
+
+        store = _get_asset_store()
+        schema_tag = cache_store._schema_tag()
+
+        def _send_asset(code: int, rec: dict, *, dedup: bool, features_url: str = "", error: str = "") -> None:
+            body_out = _asset_payload(
+                rec,
+                obj_store,
+                schema_tag=schema_tag,
+                dedup=dedup,
+                features_url=features_url,
+                feature_scope=feature_scope if features_url else "",
+                verbose=verbose,
+            )
+            if error:
+                body_out["error"] = error
+            self._send_json(code, body_out)
+
+        # Fast-path dedup before downloading stepUrl when caller supplies fileSha256.
+        if file_sha256 and obj_store.package_exists(file_sha256, schema_tag):
+            features_url = ""
+            if features_bytes is not None:
+                features_url = obj_store.upload_features(file_sha256, feature_scope, features_bytes)["url"]
+            rec = store.get(file_sha256)
+            if not rec or rec.get("status") != "ready" or rec.get("schemaTag") != schema_tag:
+                rec = store.mark_ready(
+                    file_sha256,
+                    schema_tag=schema_tag,
+                    file_name=source.get("name") or (rec or {}).get("fileName", ""),
+                    has_source=True,
+                )
+            _send_asset(200, rec, dedup=True, features_url=features_url)
+            return
+
+        if source["mode"] == "file":
+            step_bytes = source["data"]
+            file_name = backend_mod.normalise_step_name(source["name"])
+        else:
+            with tempfile.TemporaryDirectory(prefix="cad_fetch_") as tmpdir:
+                temp_path, landing_name = _download_step(
+                    source["url"],
+                    tmpdir,
+                    source.get("name") or "",
+                    fallback_name="model.step",
+                )
+                with open(temp_path, "rb") as handle:
+                    step_bytes = handle.read()
+            _validate_step(landing_name, step_bytes)
+            file_name = backend_mod.normalise_step_name(landing_name)
+
+        asset_key = cache_store.step_bytes_sha256(step_bytes)
+        if file_sha256 and file_sha256 != asset_key:
+            raise ValueError("fileSha256 does not match STEP content")
+
+        features_url = ""
+        if features_bytes is not None:
+            features_url = obj_store.upload_features(asset_key, feature_scope, features_bytes)["url"]
+
+        # Content-addressed dedup against OSS (catches duplicates even without fileSha256).
+        if obj_store.package_exists(asset_key, schema_tag):
+            obj_store.upload_source_step(asset_key, step_bytes, skip_if_exists=True)
+            rec = store.get(asset_key)
+            if not rec or rec.get("status") != "ready" or rec.get("schemaTag") != schema_tag:
+                rec = store.mark_ready(
+                    asset_key,
+                    schema_tag=schema_tag,
+                    file_name=file_name,
+                    step_bytes=len(step_bytes),
+                    has_source=True,
+                )
+            _send_asset(200, rec, dedup=True, features_url=features_url)
+            return
+
+        # Persist source STEP (gzipped) to OSS before triggering worker build.
+        obj_store.upload_source_step(asset_key, step_bytes, skip_if_exists=True)
+
+        existing = store.get(asset_key)
+        already_building = (
+            store.is_actively_building(existing)
+            and (existing or {}).get("schemaTag") == schema_tag
+        )
+        rec = (
+            existing
+            if already_building
+            else store.mark_building(
+                asset_key,
+                schema_tag=schema_tag,
+                file_name=file_name,
+                step_bytes=len(step_bytes),
+            )
+        )
+
+        if wait_for_build:
+            build_res = _trigger_asset_build(asset_key, file_name=file_name, priority="interactive")
+            latest = store.get(asset_key) or rec
+            if build_res.get("ok") and build_res.get("status") == "ready":
+                _send_asset(200, latest, dedup=False, features_url=features_url)
+                return
+            _send_asset(
+                502,
+                latest,
+                dedup=False,
+                features_url=features_url,
+                error=str(build_res.get("error") or "asset build failed"),
+            )
+            return
+
+        executor = _Ctx.prewarm_executor
+        if _Ctx.prewarm and executor is not None and not already_building:
+            executor.submit(_trigger_asset_build, asset_key, file_name=file_name, priority="prewarm")
+
+        _send_asset(202, rec, dedup=False, features_url=features_url)
+
+    def do_PUT(self):
+        try:
+            parts = urlsplit(self.path)
+            feat_match = _ASSET_FEATURES_RE.match(parts.path)
+            if feat_match:
+                if not self._require_auth():
+                    return
+                self._handle_put_asset_features(
+                    unquote(feat_match.group(1)),
+                    unquote(feat_match.group(2)) if feat_match.group(2) else None,
+                    verbose=_is_verbose_query(parts.query),
+                )
+                return
+            self._send_json(404, {"error": "not found"})
+        except _TooLargeError as exc:
+            self._send_json(413, {"error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except object_store_mod.OssError as exc:
+            self._send_json(502, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": self._report_internal_error(exc)})
+
     def do_POST(self):
         try:
             parts = urlsplit(self.path)
+            verbose = _is_verbose_query(parts.query)
+            if parts.path == "/api/v1/assets":
+                if not self._require_auth():
+                    return
+                self._handle_create_asset(verbose=verbose)
+                return
+            if parts.path == "/api/v1/assets/batch-status":
+                if not self._require_auth():
+                    return
+                self._handle_batch_asset_status(verbose=verbose)
+                return
+            feat_match = _ASSET_FEATURES_RE.match(parts.path)
+            if feat_match:
+                if not self._require_auth():
+                    return
+                self._handle_put_asset_features(
+                    unquote(feat_match.group(1)),
+                    unquote(feat_match.group(2)) if feat_match.group(2) else None,
+                    verbose=verbose,
+                )
+                return
             match = _JOB_FEATURES_RE.match(parts.path)
             if match:
                 if not self._require_auth():
@@ -985,6 +1497,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
+        except object_store_mod.OssError as exc:
+            self._send_json(502, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": self._report_internal_error(exc)})
 
@@ -1033,6 +1547,9 @@ def main(argv=None):
                              "(default 2, or $VIEWER_PREWARM_WORKERS)")
     parser.add_argument("--prewarm-timeout", type=int, default=300,
                         help="per-prewarm HTTP timeout in seconds (default 300)")
+    parser.add_argument("--oss-config-file",
+                        default=os.environ.get("VIEWER_OSS_CONFIG_FILE", ""),
+                        help="optional path to OSS JSON config (default: auto-discover secrets/oss.json)")
     args = parser.parse_args(argv)
 
     # API key resolution precedence:
@@ -1079,6 +1596,9 @@ def main(argv=None):
     _Ctx.prewarm = bool(args.prewarm)
     _Ctx.prewarm_url = (args.prewarm_url or "").strip() or f"http://127.0.0.1:{_Ctx.viewer_port}"
     _Ctx.prewarm_timeout = max(1, int(args.prewarm_timeout))
+    _Ctx.oss_config_file = (args.oss_config_file or "").strip()
+    _Ctx.object_store = None
+    _Ctx.asset_store = asset_store_mod.get_asset_store(upload_root)
     _Ctx.prewarm_executor = (
         concurrent.futures.ThreadPoolExecutor(max_workers=max(1, int(args.prewarm_workers)))
         if _Ctx.prewarm else None

@@ -4,9 +4,14 @@ import { resolvePackageAssetUrl } from "../components/workbench/hooks/packageAss
 
 const CAD_CATALOG_REFRESH_INTERVAL_MS = 2_000;
 const CAD_CATALOG_FETCH_TIMEOUT_MS = 10_000;
+const CAD_ASSET_ENSURE_TIMEOUT_MS = 180_000;
+const CAD_ASSET_POLL_INTERVAL_MS = 800;
 const CAD_DIR_QUERY_PARAM = "dir";
 const CAD_FILE_QUERY_PARAM = "file";
 const CAD_TASK_QUERY_PARAM = "task";
+const CAD_ASSET_KEY_QUERY_PARAM = "key";
+const CAD_FEATURE_SCOPE_QUERY_PARAM = "featureScope";
+const CAD_FEATURES_URL_QUERY_PARAM = "featuresUrl";
 
 // Task mode: an opaque ?task=<taskId> share URL. The resolved absolute directory
 // lives ONLY here (in-memory) and is fed to /__cad/* as ?dir= — it is never written
@@ -111,6 +116,214 @@ function readSearchParam(name) {
 /** The opaque taskId of the current page, or "" when not in task mode. */
 export function readActiveTask() {
   return readSearchParam(CAD_TASK_QUERY_PARAM);
+}
+
+/** The content-addressed OSS asset key (?key=<sha256>), or "" when not in asset mode. */
+export function readActiveAssetKey() {
+  return readSearchParam(CAD_ASSET_KEY_QUERY_PARAM);
+}
+
+export function readActiveFeatureScope() {
+  return readSearchParam(CAD_FEATURE_SCOPE_QUERY_PARAM);
+}
+
+export function readActiveFeaturesUrl() {
+  return readSearchParam(CAD_FEATURES_URL_QUERY_PARAM);
+}
+
+export function resolveActiveAssetFeaturesUrl(serverInfo = _bootstrapState?.server || null) {
+  const explicitUrl = readActiveFeaturesUrl();
+  if (/^https?:\/\//i.test(explicitUrl)) {
+    return explicitUrl;
+  }
+  const assetKey = readActiveAssetKey();
+  const scope = readActiveFeatureScope();
+  const ossBase = String(serverInfo?.ossPublicBaseUrl || "").trim().replace(/\/+$/, "");
+  if (assetKey && scope && ossBase) {
+    return `${ossBase}/assets/${encodeURIComponent(assetKey)}/features/${encodeURIComponent(scope)}.json`;
+  }
+  return "";
+}
+
+function normalizeStepDisplayName(rawName, assetKey) {
+  const cleaned = String(rawName || "").trim().replace(/\\/g, "/").split("/").pop() || "";
+  if (cleaned && /\.(step|stp)$/i.test(cleaned)) {
+    return cleaned;
+  }
+  const stem = cleaned || `part_${String(assetKey || "model").slice(0, 12)}`;
+  return `${stem}.step`;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function bootstrapAssetKeyStartup() {
+  const assetKey = readActiveAssetKey();
+  if (!assetKey || typeof window === "undefined") {
+    return false;
+  }
+  publishCadRefreshState({ refreshing: true, error: "", activeDir: "" });
+  try {
+    let serverInfo = null;
+    const preflight = window.__cadServerInfoPromise;
+    if (preflight) {
+      delete window.__cadServerInfoPromise;
+      try {
+        serverInfo = await preflight;
+      } catch {
+        serverInfo = null;
+      }
+    }
+    if (!serverInfo) {
+      const serverResp = await fetchWithTimeout(
+        "/__cad/server",
+        { cache: "no-store" },
+        CAD_CATALOG_FETCH_TIMEOUT_MS,
+        "Timed out reading CAD Viewer server info"
+      );
+      if (!serverResp.ok) {
+        throw new Error(`Failed to read CAD Viewer server info: ${serverResp.status}`);
+      }
+      serverInfo = await serverResp.json();
+    }
+    const ossBase = String(serverInfo?.ossPublicBaseUrl || "").trim().replace(/\/+$/, "");
+    const schemaTag = String(serverInfo?.schemaTag || "").trim();
+    if (!serverInfo?.ossAssetsEnabled || !ossBase || !schemaTag) {
+      throw new Error("OSS asset preview is not configured on this viewer server.");
+    }
+    // Seed serverInfo immediately so CadWorkspace skips a duplicate /__cad/server fetch.
+    _bootstrapState = { server: serverInfo, artifact: { ok: true, state: "ready" } };
+
+    const packageBaseUrl = `${ossBase}/assets/${encodeURIComponent(assetKey)}/pkg/${encodeURIComponent(schemaTag)}`;
+    const assemblyUrl = `${packageBaseUrl}/assembly.json`;
+
+    // Hot path (99%): fetch assembly.json directly from OSS (zero backend model traffic).
+    let assembly = null;
+    const directResp = await fetchWithTimeout(
+      assemblyUrl,
+      { mode: "cors", referrerPolicy: "no-referrer" },
+      CAD_CATALOG_FETCH_TIMEOUT_MS,
+      "Timed out loading 3D asset descriptor from OSS"
+    );
+    if (directResp.ok) {
+      assembly = await directResp.json();
+    } else if (directResp.status === 404) {
+      // Cold path (1%): still building or schema upgrade -> ask backend to wait / lazy-rebuild.
+      const ensureUrl = `/__cad/asset-ensure?key=${encodeURIComponent(assetKey)}`;
+      const ensureResp = await fetchWithTimeout(
+        ensureUrl,
+        { method: "POST", cache: "no-store" },
+        CAD_ASSET_ENSURE_TIMEOUT_MS,
+        "Timed out preparing 3D model asset"
+      );
+      const ensureData = await ensureResp.json().catch(() => ({}));
+      if (ensureResp.status === 404 || ensureData?.status === "not_found") {
+        throw new Error("3D model asset not found.");
+      }
+      if (!ensureResp.ok && ensureResp.status !== 202) {
+        throw new Error(String(ensureData?.error || `Failed to prepare 3D asset (${ensureResp.status})`));
+      }
+      if (ensureResp.status === 202 || ensureData?.status === "building") {
+        const deadline = Date.now() + CAD_ASSET_ENSURE_TIMEOUT_MS;
+        let ready = false;
+        let staleRetried = false;
+        while (Date.now() < deadline) {
+          await sleepMs(CAD_ASSET_POLL_INTERVAL_MS);
+          const statusResp = await fetchWithTimeout(
+            `/__cad/asset-status?key=${encodeURIComponent(assetKey)}`,
+            { cache: "no-store" },
+            CAD_CATALOG_FETCH_TIMEOUT_MS,
+            "Timed out polling 3D asset status"
+          );
+          const statusData = await statusResp.json().catch(() => ({}));
+          if (statusResp.status === 404 || statusData?.status === "not_found") {
+            throw new Error("3D model asset not found.");
+          }
+          if (statusData?.status === "ready") {
+            ready = true;
+            break;
+          }
+          if (statusData?.status === "failed") {
+            throw new Error(String(statusData?.error || "3D asset build failed."));
+          }
+          if (statusData?.status === "stale" && !staleRetried) {
+            staleRetried = true;
+            const retryResp = await fetchWithTimeout(
+              ensureUrl,
+              { method: "POST", cache: "no-store" },
+              CAD_ASSET_ENSURE_TIMEOUT_MS,
+              "Timed out rebuilding 3D model asset"
+            );
+            const retryData = await retryResp.json().catch(() => ({}));
+            if (retryResp.ok && retryData?.status === "ready") {
+              ready = true;
+              break;
+            }
+          }
+        }
+        if (!ready) {
+          throw new Error("Timed out waiting for 3D model asset build.");
+        }
+      }
+      const reloadResp = await fetchWithTimeout(
+        assemblyUrl,
+        { mode: "cors", cache: "no-store", referrerPolicy: "no-referrer" },
+        CAD_CATALOG_FETCH_TIMEOUT_MS,
+        "Timed out loading rebuilt 3D asset descriptor from OSS"
+      );
+      if (!reloadResp.ok) {
+        throw new Error(`Failed to load 3D asset from OSS (${reloadResp.status})`);
+      }
+      assembly = await reloadResp.json();
+    } else {
+      throw new Error(`Failed to load 3D asset from OSS (${directResp.status})`);
+    }
+
+    if (!assembly || typeof assembly !== "object" || assembly.kind !== "assembly-package") {
+      throw new Error("Invalid 3D asset package descriptor.");
+    }
+
+    // Pre-seed assembly.json so useCadAssets does not fetch it twice.
+    seedRenderJson(assemblyUrl, assembly);
+
+    const fileName = normalizeStepDisplayName(assembly.stepPath, assetKey);
+    const occurrences = Array.isArray(assembly.occurrences) ? assembly.occurrences : [];
+    const kind = occurrences.length > 1 ? "assembly" : "part";
+    const entry = {
+      file: fileName,
+      rootRelativeFile: fileName,
+      kind,
+      url: packageBaseUrl,
+      hash: `${assetKey.slice(0, 16)}:${schemaTag}`,
+      bytes: 0,
+      sourceKind: "step",
+      assetKey,
+    };
+
+    _bootstrapState = {
+      file: fileName,
+      server: serverInfo,
+      artifact: { ok: true, state: "ready" },
+    };
+
+    publishCadManifest(
+      { schemaVersion: 4, entries: [entry] },
+      { hydrated: true, refreshing: false, error: "", activeDir: "" }
+    );
+    return true;
+  } catch (error) {
+    publishCadManifest(
+      { schemaVersion: 4, entries: [] },
+      {
+        hydrated: true,
+        refreshing: false,
+        error: error instanceof Error ? error.message : String(error),
+        activeDir: "",
+      }
+    );
+    return false;
+  }
 }
 
 export function peekBootstrapServerInfo() {
@@ -253,6 +466,10 @@ export async function ensureTaskResolved() {
  */
 export function readActiveCadDir() {
   if (typeof window === "undefined") {
+    return "";
+  }
+  // OSS asset mode: never treat the URL pathname (e.g. "/embed") as a local dir.
+  if (readActiveAssetKey()) {
     return "";
   }
   // Task mode: the directory comes from the in-memory resolver cache, never from
@@ -399,6 +616,9 @@ export async function requestArtifactStatus(fileRef, { signal } = {}) {
   if (typeof window === "undefined") {
     return null;
   }
+  if (readActiveAssetKey()) {
+    return { ok: true, state: "ready" };
+  }
   const normalizedFileRef = String(fileRef || "").trim();
   if (!normalizedFileRef) {
     throw new Error("Missing file");
@@ -424,6 +644,9 @@ export async function requestArtifactStatus(fileRef, { signal } = {}) {
 export async function requestArtifact(fileRef, { force = false, signal } = {}) {
   if (typeof window === "undefined") {
     return null;
+  }
+  if (readActiveAssetKey()) {
+    return { ok: true, state: "ready" };
   }
   const normalizedFileRef = String(fileRef || "").trim();
   if (!normalizedFileRef) {
@@ -482,8 +705,15 @@ if (typeof window !== "undefined") {
     });
   };
 
+  const activeAssetKey = readActiveAssetKey();
   const activeTask = readActiveTask();
-  if (activeTask) {
+  if (activeAssetKey) {
+    bootstrapAssetKeyStartup().catch((error) => {
+      if (import.meta.env.DEV) {
+        console.warn("Failed to bootstrap OSS CAD asset", error);
+      }
+    });
+  } else if (activeTask) {
     bootstrapTaskStartup()
       .then((ok) => {
         if (ok) {
@@ -504,8 +734,8 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Task mode displays a single landed task directory; avoid pointless 2s polling.
-  if (!refreshLoopStarted && !activeTask) {
+  // Task / OSS asset mode displays a single model; avoid pointless 2s catalog polling.
+  if (!refreshLoopStarted && !activeTask && !activeAssetKey) {
     refreshLoopStarted = true;
     window.setInterval(() => {
       if (document.visibilityState !== "hidden") {

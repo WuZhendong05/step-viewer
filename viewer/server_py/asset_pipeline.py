@@ -1,0 +1,281 @@
+"""Shared isolated-build + OSS-upload pipeline for v2 CAD render assets.
+
+Used by ``server_py.server`` (which owns the single warm OCCT worker pool) to
+serve both background prewarm triggers from ``api_server.py`` (``claim=1``) and
+cold-path browser 404 lazy rebuilds from ``source.step.gz`` on OSS.
+
+Every build runs inside a fresh 1-file temporary ``--repo-root`` directory so
+``cadgen.step_artifact`` never scans unrelated files, and the temp directory is
+deleted immediately after upload to OSS (zero local disk accumulation).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+import time
+
+from . import asset_store as asset_store_mod
+from . import backend as backend_mod
+from . import cache_store
+from . import cadgen_bridge
+from . import object_store as object_store_mod
+from . import scanner
+from . import timing as timing_mod
+
+
+def current_schema_tag() -> str:
+    return cache_store._schema_tag()
+
+
+def resolve_asset_status(
+    asset_key: str,
+    *,
+    obj_store: object_store_mod.OssObjectStore,
+    store: asset_store_mod.AssetStore,
+) -> tuple[str, dict | None]:
+    """Resolve current asset status (ready | building | failed | stale | not_found).
+
+    Self-heals SQLite against OSS when a package already exists for the current
+    ``schemaTag`` (e.g., built by another worker or after local DB reset).
+    """
+    key = object_store_mod.validate_asset_key(asset_key)
+    schema_tag = current_schema_tag()
+    rec = store.get(key)
+    if rec and rec.get("status") == "ready" and rec.get("schemaTag") == schema_tag:
+        return "ready", rec
+    if rec and store.is_actively_building(rec) and rec.get("schemaTag") == schema_tag:
+        return "building", rec
+    if obj_store.package_exists(key, schema_tag):
+        healed = store.mark_ready(
+            key,
+            schema_tag=schema_tag,
+            file_name=(rec or {}).get("fileName", ""),
+            has_source=True,
+        )
+        return "ready", healed
+    if rec and rec.get("status") == "failed" and rec.get("schemaTag") == schema_tag:
+        return "failed", rec
+    if rec is None:
+        if obj_store.exists(obj_store.source_step_object_key(key)):
+            now = time.time()
+            return "stale", {
+                "key": key,
+                "status": "stale",
+                "schemaTag": "",
+                "fileName": "",
+                "stepBytes": 0,
+                "glbBytes": 0,
+                "glbGzBytes": 0,
+                "componentCount": 0,
+                "hasSource": True,
+                "errorCode": "",
+                "errorMsg": "",
+                "createdAt": now,
+                "updatedAt": now,
+            }
+        return "not_found", None
+    if rec.get("status") == "ready" or obj_store.exists(obj_store.source_step_object_key(key)):
+        return "stale", rec
+    return str(rec.get("status") or "failed"), rec
+
+
+def ensure_asset_package(
+    asset_key: str,
+    *,
+    obj_store: object_store_mod.OssObjectStore,
+    store: asset_store_mod.AssetStore,
+    file_name: str = "",
+    priority: int = 0,
+    claim: bool = False,
+    stale_building_seconds: float = 120.0,
+    runner=None,
+) -> dict:
+    """Ensure ``pkg/<schemaTag>/assembly.json`` exists on OSS for ``asset_key``.
+
+    Returns a dict with ``ok``, ``key``, ``status`` (``ready`` | ``building`` |
+    ``not_found`` | ``failed``), ``schemaTag``, and ``packageBaseUrl``.
+    """
+    key = object_store_mod.validate_asset_key(asset_key)
+    schema_tag = current_schema_tag()
+    package_base_url = obj_store.public_package_base_url(key, schema_tag)
+
+    def _try_ready_from_oss() -> dict | None:
+        if not obj_store.package_exists(key, schema_tag):
+            return None
+        rec = store.get(key)
+        if not rec or rec.get("status") != "ready" or rec.get("schemaTag") != schema_tag:
+            store.mark_ready(
+                key,
+                schema_tag=schema_tag,
+                file_name=file_name or (rec or {}).get("fileName", ""),
+                has_source=True,
+            )
+        return {
+            "ok": True,
+            "key": key,
+            "status": "ready",
+            "schemaTag": schema_tag,
+            "packageBaseUrl": package_base_url,
+            "rebuilt": False,
+        }
+
+    # Fast lock-free check: already published on OSS for current schemaTag.
+    ready_res = _try_ready_from_oss()
+    if ready_res is not None:
+        return ready_res
+
+    lock = store.key_lock(key)
+    if claim:
+        lock.acquire()
+    elif not lock.acquire(blocking=False):
+        return {
+            "ok": True,
+            "key": key,
+            "status": "building",
+            "schemaTag": schema_tag,
+            "packageBaseUrl": package_base_url,
+            "rebuilt": False,
+        }
+
+    try:
+        # Double-check after acquiring lock in case another worker just finished.
+        ready_res = _try_ready_from_oss()
+        if ready_res is not None:
+            return ready_res
+
+        rec = store.get(key)
+        if (
+            not claim
+            and store.is_actively_building(rec, stale_after_seconds=stale_building_seconds)
+            and (rec or {}).get("schemaTag") == schema_tag
+        ):
+            return {
+                "ok": True,
+                "key": key,
+                "status": "building",
+                "schemaTag": schema_tag,
+                "packageBaseUrl": package_base_url,
+                "rebuilt": False,
+            }
+
+        t0 = time.perf_counter()
+        step_bytes = obj_store.download_source_step(key)
+        if step_bytes is None:
+            return {
+                "ok": False,
+                "key": key,
+                "status": "not_found",
+                "schemaTag": schema_tag,
+                "errorCode": "source_not_found",
+                "error": "asset source.step.gz not found in object store",
+            }
+        t_fetch = time.perf_counter()
+
+        raw_name = file_name or (rec or {}).get("fileName") or f"{key[:16]}.step"
+        try:
+            eff_name = backend_mod.normalise_step_name(raw_name)
+        except ValueError:
+            eff_name = f"{key[:16]}.step"
+
+        store.mark_building(
+            key,
+            schema_tag=schema_tag,
+            file_name=eff_name,
+            step_bytes=len(step_bytes),
+        )
+
+        run_fn = runner if runner is not None else cadgen_bridge.run_cadgen
+        tmpdir = tempfile.mkdtemp(prefix="cad_asset_")
+        try:
+            step_path = os.path.join(tmpdir, eff_name)
+            with open(step_path, "wb") as handle:
+                handle.write(step_bytes)
+
+            args = ["--repo-root", tmpdir, "--step", step_path, "--lock-timeout", "0"]
+            if os.environ.get("VIEWER_STEP_ARTIFACT_VERBOSE") == "1":
+                args.append("--verbose")
+            # Keep worker CWD outside tmpdir so Windows does not hold a directory
+            # handle on tmpdir after the warm worker finishes the RPC.
+            worker_cwd = tempfile.gettempdir()
+            res = run_fn("cadgen.step_artifact", args, worker_cwd, priority=priority)
+            if not isinstance(res, dict) or not res.get("ok"):
+                err = str((res or {}).get("error") or "STEP render artifact build failed")
+                store.mark_failed(
+                    key,
+                    schema_tag=schema_tag,
+                    file_name=eff_name,
+                    error_code="build_failed",
+                    error_msg=err,
+                )
+                return {
+                    "ok": False,
+                    "key": key,
+                    "status": "failed",
+                    "schemaTag": schema_tag,
+                    "errorCode": "build_failed",
+                    "error": err,
+                }
+
+            if runner is None:
+                backend_mod.maybe_inject_step_entity_ids(step_path)
+
+            t_build = time.perf_counter()
+            pkg_dir = scanner.render_package_dir(step_path)
+            upload_stats = obj_store.upload_render_package(key, schema_tag, pkg_dir)
+            t_upload = time.perf_counter()
+        except Exception as exc:  # noqa: BLE001
+            store.mark_failed(
+                key,
+                schema_tag=schema_tag,
+                file_name=eff_name,
+                error_code="asset_build_error",
+                error_msg=str(exc),
+            )
+            return {
+                "ok": False,
+                "key": key,
+                "status": "failed",
+                "schemaTag": schema_tag,
+                "errorCode": "asset_build_error",
+                "error": str(exc),
+            }
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+        store.mark_ready(
+            key,
+            schema_tag=schema_tag,
+            file_name=eff_name,
+            step_bytes=len(step_bytes),
+            glb_bytes=upload_stats["glbBytes"],
+            glb_gz_bytes=upload_stats["glbGzBytes"],
+            component_count=upload_stats["componentCount"],
+            has_source=True,
+        )
+        timing_mod.log_timing(
+            "asset_ensure",
+            key=key[:12],
+            schema=schema_tag,
+            fetch=t_fetch - t0,
+            build=t_build - t_fetch,
+            upload=t_upload - t_build,
+            total=t_upload - t0,
+            glb_gz=upload_stats["glbGzBytes"],
+            components=upload_stats["componentCount"],
+        )
+        return {
+            "ok": True,
+            "key": key,
+            "status": "ready",
+            "schemaTag": schema_tag,
+            "fileName": eff_name,
+            "packageBaseUrl": upload_stats["packageBaseUrl"],
+            "componentCount": upload_stats["componentCount"],
+            "glbBytes": upload_stats["glbBytes"],
+            "glbGzBytes": upload_stats["glbGzBytes"],
+            "rebuilt": True,
+        }
+    finally:
+        lock.release()

@@ -155,6 +155,19 @@ export function selectedEntryKeyFromUrl(entries, { defaultFile = readDefaultCadP
     return match ? fileKey(match) : "";
   }
 
+  // OSS embed mode (?key=<sha256>) serves a single content-addressed asset:
+  // auto-select it immediately without requiring an extra ?file= parameter.
+  if (typeof window !== "undefined") {
+    try {
+      const assetKey = String(new URL(window.location.href).searchParams.get("key") || "").trim();
+      if (assetKey && Array.isArray(entries) && entries.length === 1) {
+        return fileKey(entries[0]);
+      }
+    } catch {
+      // ignore malformed URL
+    }
+  }
+
   const match = findEntryByUrlPath(entries, normalizeCadFileQueryParam(defaultFile));
   return match ? fileKey(match) : "";
 }

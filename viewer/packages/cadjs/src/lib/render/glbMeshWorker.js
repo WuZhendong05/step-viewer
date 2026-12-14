@@ -9,7 +9,10 @@ function fetchError(url, response) {
 }
 
 async function loadArrayBuffer(url, signal) {
-  const response = await fetch(url, { signal });
+  const options = /^https?:\/\//i.test(String(url || ""))
+    ? { signal, mode: "cors", referrerPolicy: "no-referrer" }
+    : { signal };
+  const response = await fetch(url, options);
   if (!response.ok) {
     throw fetchError(url, response);
   }
