@@ -112,6 +112,15 @@ class AssetStoreTest(unittest.TestCase):
         self.assertEqual(r1["status"], "building")
         self.assertFalse(r1["isDedup"])
         self.assertEqual(r1["fileName"], "支架A.step")
+        # Calling mark_building on an already-building key must NOT insert a 2nd row
+        store.mark_building(
+            k1,
+            schema_tag="v4_t2_e1",
+            file_name="支架A.step",
+            oss_url=pkg1,
+            step_bytes=1234,
+        )
+        self.assertEqual(len(store.list_by_key(k1)), 1)
         self.assertTrue(store.is_actively_building(r1, stale_after_seconds=60))
         self.assertFalse(
             store.is_actively_building(r1, stale_after_seconds=60, now=r1["updatedAt"] + 120)
@@ -207,6 +216,36 @@ class AssetStoreTest(unittest.TestCase):
             )
             self.assertIn("mysql (127.0.0.1:3306/step_viewer)", store.describe())
             self._run_store_contract(store)
+
+
+    def test_mysql_mark_building_zero_affected_rows_does_not_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backing = os.path.join(tmpdir, "fake_mysql_zero.db")
+
+            class _ZeroUpdateCursor(_FakeMySqlCursor):
+                def execute(self, sql: str, params=None) -> int:
+                    rc = super().execute(sql, params)
+                    if sql.strip().upper().startswith("UPDATE"):
+                        return 0
+                    return rc
+
+            class _ZeroUpdateConn(_FakeMySqlConn):
+                def cursor(self):
+                    return _ZeroUpdateCursor(self._conn)
+
+            cfg = asset_store.MysqlConfig(host="127.0.0.1", database="step_viewer", user="step_viewer")
+            store = asset_store.MySqlAssetStore(cfg, connector=lambda: _ZeroUpdateConn(backing))
+            k = "a" * 64
+            store.record_upload(
+                k,
+                status="building",
+                is_dedup=False,
+                schema_tag="v4_t2_e1",
+                file_name="part.step",
+                step_bytes=500,
+            )
+            store.mark_building(k, schema_tag="v4_t2_e1", file_name="part.step", step_bytes=500)
+            self.assertEqual(len(store.list_by_key(k)), 1)
 
 
 if __name__ == "__main__":

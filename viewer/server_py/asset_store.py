@@ -719,6 +719,7 @@ class MySqlAssetStore(AssetStoreBase):
             return self._connector()
         try:
             import pymysql
+            import pymysql.constants.CLIENT
             import pymysql.cursors
         except ImportError as exc:
             raise RuntimeError(
@@ -736,6 +737,7 @@ class MySqlAssetStore(AssetStoreBase):
             read_timeout=15,
             write_timeout=15,
             autocommit=True,
+            client_flag=pymysql.constants.CLIENT.FOUND_ROWS,
             cursorclass=pymysql.cursors.DictCursor,
         )
 
@@ -925,6 +927,15 @@ class MySqlAssetStore(AssetStoreBase):
                     ),
                 )
                 if updated and updated > 0:
+                    return self._fetch_latest(cur, asset_key)  # type: ignore[return-value]
+                # Double-guard: never insert a duplicate building row if one already exists
+                # (e.g. same-second UPDATE returning 0 changed rows under custom connectors).
+                cur.execute(
+                    "SELECT `id` FROM `cad_assets` WHERE `asset_key` = %s "
+                    "AND `status` IN ('queued', 'building') ORDER BY `id` DESC LIMIT 1",
+                    (asset_key,),
+                )
+                if cur.fetchone() is not None:
                     return self._fetch_latest(cur, asset_key)  # type: ignore[return-value]
                 return self._insert_row(
                     cur,
