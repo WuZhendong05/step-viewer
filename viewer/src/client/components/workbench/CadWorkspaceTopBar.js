@@ -1,6 +1,5 @@
 import { Fragment } from "react";
 import {
-  Contrast,
   Folder,
   LoaderCircle,
   SlidersHorizontal
@@ -617,8 +616,6 @@ export default function CadWorkspaceTopBar({
   fileSheetKind = "",
   fileSheetOpen = false,
   onToggleFileSheet,
-  themeEditing = false,
-  onToggleThemeEditor,
   navigationAvailable = true,
   placeholderLabel = "选择文件"
 }) {
@@ -646,7 +643,6 @@ export default function CadWorkspaceTopBar({
   const fileSheetToggleLabel = fileSheetOpen
     ? `收起${fileSheetLabel(fileSheetKind)}`
     : `展开${fileSheetLabel(fileSheetKind)}`;
-  const themeToggleLabel = themeEditing ? "关闭主题设置" : "打开主题设置";
 
   return (
     <header
@@ -659,9 +655,9 @@ export default function CadWorkspaceTopBar({
           size="icon"
           aria-label={fileSheetToggleLabel}
           title={fileSheetToggleLabel}
-          aria-pressed={fileSheetOpen && !themeEditing}
+          aria-pressed={fileSheetOpen}
           onClick={onToggleFileSheet}
-          className={`${topBarIconButtonClasses} ${fileSheetOpen && !themeEditing ? activeIconButtonClasses : ""}`}
+          className={`${topBarIconButtonClasses} ${fileSheetOpen ? activeIconButtonClasses : ""}`}
         >
           <SlidersHorizontal className={topBarIconClasses} />
           <span className="sr-only">{fileSheetToggleLabel}</span>
@@ -772,22 +768,6 @@ export default function CadWorkspaceTopBar({
       )}
 
       <div className="min-w-0 flex-1" />
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={themeToggleLabel}
-          title={themeToggleLabel}
-          aria-pressed={themeEditing}
-          onClick={onToggleThemeEditor}
-          className={`${topBarIconButtonClasses} ${themeEditing ? activeIconButtonClasses : ""}`}
-        >
-          <Contrast className={topBarIconClasses} strokeWidth={2} aria-hidden="true" />
-          <span className="sr-only">{themeToggleLabel}</span>
-        </Button>
-        </div>
     </header>
   );
 }

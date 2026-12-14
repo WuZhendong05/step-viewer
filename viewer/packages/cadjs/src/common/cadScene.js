@@ -75,12 +75,12 @@ const SURFACE_EDGE_BARYCENTRIC_ATTRIBUTE = "_cad_edge_barycentric";
 const SURFACE_EDGE_CLASS_ATTRIBUTE = "_cad_edge_class";
 const SURFACE_EDGE_CLASS_IDS = Object.freeze(["feature", "tangent", "seam", "degenerate"]);
 const SURFACE_EDGE_CLASS_DEFAULTS = Object.freeze({
-  // 2026-09-09：实体模式三类边统一样式（与 displaySettings 同步）——
-  // feature/tangent/seam 一律 #132232 / 1.15px / opacity 1；degenerate 宽度 0 不画。
-  feature: Object.freeze({ color: "#132232", thickness: 1.15, opacity: 1 }),
-  tangent: Object.freeze({ color: "#132232", thickness: 1.15, opacity: 1 }),
-  seam: Object.freeze({ color: "#132232", thickness: 1.15, opacity: 1 }),
-  degenerate: Object.freeze({ color: "#132232", thickness: 0, opacity: 1 })
+  // 2026-12-14：实体模式三类边样式（与 displaySettings 同步）——
+  // 边线色 #232f35，feature 1.25px、tangent/seam 1.15px、opacity 1；degenerate 宽度 0 不画。
+  feature: Object.freeze({ color: "#232f35", thickness: 1.25, opacity: 1 }),
+  tangent: Object.freeze({ color: "#232f35", thickness: 1.15, opacity: 1 }),
+  seam: Object.freeze({ color: "#232f35", thickness: 1.15, opacity: 1 }),
+  degenerate: Object.freeze({ color: "#232f35", thickness: 0, opacity: 1 })
 });
 
 const meshGeometryCache = new WeakMap();
@@ -376,7 +376,7 @@ function resolveSourceBaseColor(THREE, {
   return shapeSourceColor(THREE, sourceColor, materialSettings);
 }
 
-function surfaceEdgeClassSetting(edgeSettings = {}, classId, fallbackColor = "#132232") {
+function surfaceEdgeClassSetting(edgeSettings = {}, classId, fallbackColor = "#232f35") {
   const fallback = SURFACE_EDGE_CLASS_DEFAULTS[classId] || SURFACE_EDGE_CLASS_DEFAULTS.feature;
   const source = edgeSettings?.classes?.[classId] || {};
   return {
@@ -517,6 +517,15 @@ vec3 cadSurfaceEdgeColorFor(float classCode) {
   return cadSurfaceFeatureColor;
 }
 
+vec3 cadSurfaceEdgeLinearToSrgb(vec3 linearColor) {
+  vec3 c = clamp(linearColor, 0.0, 1.0);
+  return mix(
+    c * 12.92,
+    1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
+    step(vec3(0.0031308), c)
+  );
+}
+
 float cadSurfaceEdgeCoverage(float barycentric, float classCode) {
   float thickness = cadSurfaceEdgeThicknessFor(classCode);
   float opacity = cadSurfaceEdgeOpacityFor(classCode);
@@ -525,7 +534,8 @@ float cadSurfaceEdgeCoverage(float barycentric, float classCode) {
   }
   float pixelDistance = barycentric / max(fwidth(barycentric), 1e-6);
   float halfWidth = max(thickness * 0.5, 0.001);
-  float coverage = 1.0 - smoothstep(max(halfWidth - 0.75, 0.0), halfWidth + 0.75, pixelDistance);
+  // 方案 A：收紧抗锯齿羽化带至 ±0.35px，保留清晰实心核、消除边缘发虚
+  float coverage = 1.0 - smoothstep(max(halfWidth - 0.35, 0.0), halfWidth + 0.35, pixelDistance);
   return clamp(coverage * opacity, 0.0, 1.0);
 }
 
@@ -549,15 +559,15 @@ vec4 cadSurfaceEdgeLayer() {
 }`
       )
       .replace(
-        "#include <opaque_fragment>",
-        `vec4 cadSurfaceEdgeMix = cadSurfaceEdgeLayer();
+        "#include <colorspace_fragment>",
+        `#include <colorspace_fragment>
+vec4 cadSurfaceEdgeMix = cadSurfaceEdgeLayer();
 if (cadSurfaceEdgeMix.a > 0.0) {
-  outgoingLight = mix(outgoingLight, cadSurfaceEdgeMix.rgb, cadSurfaceEdgeMix.a);
-}
-#include <opaque_fragment>`
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, cadSurfaceEdgeLinearToSrgb(cadSurfaceEdgeMix.rgb), cadSurfaceEdgeMix.a);
+}`
       );
   };
-  material.customProgramCacheKey = () => "cad-surface-edges-v2";
+  material.customProgramCacheKey = () => "cad-surface-edges-v3";
 }
 
 function createSurfaceMaterial(THREE, baseTheme, { color, useVertexColors = false, edgeSettings = null } = {}) {

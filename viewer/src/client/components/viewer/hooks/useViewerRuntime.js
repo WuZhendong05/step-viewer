@@ -177,7 +177,7 @@ export function useViewerRuntime({
       const idlePixelRatioCap = softwareRendering ? 1 : IDLE_PIXEL_RATIO_CAP;
       const interactionPixelRatioCap = softwareRendering ? 1 : INTERACTION_PIXEL_RATIO_CAP;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMapping = THREE.NoToneMapping;
       renderer.toneMappingExposure = getViewerThemeValue(viewerTheme, "toneMappingExposure", DEFAULT_LIGHTING.toneMappingExposure);
       renderer.localClippingEnabled = true;
       renderer.shadowMap.enabled = !softwareRendering;
@@ -208,6 +208,8 @@ export function useViewerRuntime({
         getViewerThemeValue(viewerTheme, "hemisphereGround", DEFAULT_LIGHTING.hemisphereGround),
         getViewerThemeValue(viewerTheme, "hemisphereIntensity", DEFAULT_LIGHTING.hemisphereIntensity)
       );
+      // 视口采用 Z-up，显式将半球光朝向设为 +Z（Three.js 默认 (0, 1, 0) 会把地光打到正面）
+      hemisphereLight.position.set(0, 0, 1);
       scene.add(hemisphereLight);
       const ambientLight = new THREE.AmbientLight("#ffffff", 0);
       scene.add(ambientLight);

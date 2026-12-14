@@ -25,10 +25,10 @@ const MAX_TOPOLOGY_LINE_STRIP_POLYLINES = 1200;
 const MAX_TOPOLOGY_LINE_STRIP_POSITION_VALUES = 180000;
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}){1,2}$/;
 const DEFAULT_TOPOLOGY_EDGE_CLASS_SETTINGS = Object.freeze({
-  feature: Object.freeze({ color: "#132232", opacity: 1, thickness: 1.15 }),
-  tangent: Object.freeze({ color: "#132232", opacity: 0.5, thickness: 1.15 }),
-  seam: Object.freeze({ color: "#132232", opacity: 0.85, thickness: 1.15 }),
-  degenerate: Object.freeze({ color: "#132232", opacity: 1, thickness: 0 })
+  feature: Object.freeze({ color: "#232f35", opacity: 1, thickness: 1.25 }),
+  tangent: Object.freeze({ color: "#232f35", opacity: 0.5, thickness: 1.15 }),
+  seam: Object.freeze({ color: "#232f35", opacity: 0.85, thickness: 1.15 }),
+  degenerate: Object.freeze({ color: "#232f35", opacity: 1, thickness: 0 })
 });
 
 export function topologyLineDepthBiasForWidth(lineWidth = 1, { visibilityClass = "" } = {}) {

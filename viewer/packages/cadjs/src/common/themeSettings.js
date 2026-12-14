@@ -110,6 +110,22 @@ function normalizeMaterialTintMode(value, fallback = "multiply") {
     : fallback;
 }
 
+export const THEME_TONE_MAPPINGS = Object.freeze({
+  NONE: "none",
+  ACES: "aces"
+});
+
+function normalizeToneMapping(value, fallback = THEME_TONE_MAPPINGS.NONE) {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "none" || normalized === "linear") {
+    return THEME_TONE_MAPPINGS.NONE;
+  }
+  if (normalized === "aces" || normalized === "acesfilmic") {
+    return THEME_TONE_MAPPINGS.ACES;
+  }
+  return fallback;
+}
+
 export const THEME_FLOOR_MODES = Object.freeze({
   STAGE: "stage",
   GRID: "grid",
@@ -1096,15 +1112,24 @@ const WORKBENCH_LIGHT_FLOOR_COLOR = "#e2e9f0";
 
 const WORKBENCH_BASE_THEME_SETTINGS = Object.freeze({
   ...CINEMATIC_THEME_SETTINGS,
-  // 单实体展示为主的工程画布：默认面色统一为 #cdcdcd（浅灰，与深藏青边线
-  // 对比清晰），并默认覆盖 STEP 源色，保证任何文件打开都是统一观感。
-  // 装配体需要区分零件时，在主题设置里手动打开"循环颜色"
-  // （调色板从 #cdcdcd 起循环）。深色工作台不走这份覆盖。
+  // 2026-12-14：固定工程 CAD 渲染模板（对齐中望云 3D 视觉基调）——
+  // 纯白画布 + 正交投影 + 纯中性缎面灰材质（覆盖源色）+ 右上前方中性主光
+  // + Z-up 半球光 + NoToneMapping，确保三阶明暗对比利落、无冷蓝/暖橙色偏。
   materials: {
     ...CINEMATIC_THEME_SETTINGS.materials,
-    defaultColor: "#cdcdcd",
-    fillColors: ["#cdcdcd", ...WORKBENCH_FILL_COLORS.slice(1)],
-    overrideSourceColors: true
+    defaultColor: "#d2d2d2",
+    fillColors: ["#d2d2d2", ...WORKBENCH_FILL_COLORS.slice(1)],
+    overrideSourceColors: true,
+    saturation: 1,
+    contrast: 1,
+    brightness: 1,
+    roughness: 0.36,
+    metalness: 0,
+    clearcoat: 0,
+    clearcoatRoughness: 0.4,
+    opacity: 1,
+    envMapIntensity: 0,
+    emissiveIntensity: 0
   },
   projection: CAMERA_PROJECTION.ORTHOGRAPHIC,
   background: {
@@ -1131,10 +1156,71 @@ const WORKBENCH_BASE_THEME_SETTINGS = Object.freeze({
     enabled: false
   },
   lighting: {
-    ...CINEMATIC_THEME_SETTINGS.lighting,
+    toneMapping: THEME_TONE_MAPPINGS.NONE,
+    toneMappingExposure: 1,
+    directional: {
+      enabled: true,
+      color: "#ffffff",
+      intensity: 4.05,
+      position: {
+        x: 162,
+        y: 126,
+        z: 222
+      }
+    },
+    fill: {
+      enabled: true,
+      color: "#ffffff",
+      intensity: 0.14,
+      position: {
+        x: 112,
+        y: -265,
+        z: 42
+      }
+    },
+    rim: {
+      enabled: false,
+      color: "#ffffff",
+      intensity: 0,
+      position: {
+        x: -260,
+        y: 240,
+        z: 180
+      }
+    },
+    spot: {
+      enabled: false,
+      color: "#ffffff",
+      intensity: 0,
+      angle: 0.74,
+      distance: 0,
+      position: {
+        x: 190,
+        y: 210,
+        z: 170
+      }
+    },
+    point: {
+      enabled: false,
+      color: "#ffffff",
+      intensity: 0,
+      distance: 0,
+      position: {
+        x: -240,
+        y: 110,
+        z: -210
+      }
+    },
+    ambient: {
+      enabled: true,
+      color: "#ffffff",
+      intensity: 0.32
+    },
     hemisphere: {
-      ...CINEMATIC_THEME_SETTINGS.lighting.hemisphere,
-      groundColor: "#c7d5e3"
+      enabled: true,
+      skyColor: "#ffffff",
+      groundColor: "#242424",
+      intensity: 0.56
     }
   }
 });
@@ -1600,7 +1686,7 @@ export const DEFAULT_THEME_PRESET_ID = "workbench-light";
 // else is a built-in preset, and presets are read-only.
 export const SYSTEM_THEME_ID = "system";
 export const CUSTOM_THEME_ID = "custom";
-export const DEFAULT_THEME_ID = SYSTEM_THEME_ID;
+export const DEFAULT_THEME_ID = DEFAULT_THEME_PRESET_ID;
 
 export const DEFAULT_THEME_PRESET = Object.freeze(
   THEME_PRESETS.find((preset) => preset.id === DEFAULT_THEME_PRESET_ID) || THEME_PRESETS[0]
@@ -1812,6 +1898,10 @@ export function normalizeThemeSettings(value = {}) {
       useAsBackground: normalizeBoolean(environment.useAsBackground, DEFAULT_THEME_SETTINGS.environment.useAsBackground)
     },
     lighting: {
+      toneMapping: normalizeToneMapping(
+        lighting.toneMapping,
+        DEFAULT_THEME_SETTINGS.lighting.toneMapping || THEME_TONE_MAPPINGS.NONE
+      ),
       toneMappingExposure: normalizeNumber(
         lighting.toneMappingExposure,
         DEFAULT_THEME_SETTINGS.lighting.toneMappingExposure,

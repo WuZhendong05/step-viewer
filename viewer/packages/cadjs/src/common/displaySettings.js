@@ -23,9 +23,9 @@ export const CAD_DISPLAY_MODE_VALUES = Object.freeze(Object.values(CAD_DISPLAY_M
 
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}){1,2}$/;
 
-// 2026-09-09：实体模式三类边统一样式（用户定稿）——feature/tangent/seam 一律
-// #132232 / 1.15px / opacity 1；degenerate 宽度 0 不画。颜色/宽度本已一致，仅拉齐透明度。
-export const CAD_EDGE_COLOR = "#132232";
+// 2026-12-14：对齐中望云边线风格（方案 A）——边线色 #232f35，feature 1.25px，
+// tangent/seam 1.15px（STEP 含 seam 时原样展示），opacity 1；degenerate 宽度 0 不画。
+export const CAD_EDGE_COLOR = "#232f35";
 export const CAD_EDGE_HIGHLIGHT_COLOR = "#8dc5ff";
 export const CAD_EDGE_CLASS_IDS = Object.freeze(["feature", "tangent", "seam", "degenerate"]);
 
@@ -34,7 +34,7 @@ export const DEFAULT_DISPLAY_EDGE_CLASS_SETTINGS = Object.freeze({
   feature: Object.freeze({
     color: CAD_EDGE_COLOR,
     opacity: 1,
-    thickness: 1.15
+    thickness: 1.25
   }),
   tangent: Object.freeze({
     color: CAD_EDGE_COLOR,

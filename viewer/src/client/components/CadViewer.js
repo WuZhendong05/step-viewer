@@ -4231,6 +4231,9 @@ const CadViewer = forwardRef(function CadViewer({
     }
 
     applyActiveSceneBackground(runtime, viewerTheme, normalizedThemeSettings.background);
+    runtime.renderer.toneMapping = normalizedThemeSettings.lighting.toneMapping === "aces"
+      ? runtime.THREE.ACESFilmicToneMapping
+      : runtime.THREE.NoToneMapping;
     runtime.renderer.toneMappingExposure = Math.max(normalizedThemeSettings.lighting.toneMappingExposure, 0.05);
 
     runtime.hemisphereLight.visible = normalizedThemeSettings.lighting.hemisphere.enabled;
@@ -4274,8 +4277,12 @@ const CadViewer = forwardRef(function CadViewer({
     );
     updateSpotLightTarget(runtime);
 
-    // Keep a single primary shadow; the spot light drives the floor glow/fill.
-    runtime.keyLight.castShadow = runtime.keyLight.visible && runtime.softwareRendering !== true;
+    // Keep a single primary shadow only when a stage floor exists to catch it;
+    // model meshes have receiveShadow=false so skipping shadow maps saves work.
+    runtime.keyLight.castShadow =
+      runtime.keyLight.visible &&
+      runtime.softwareRendering !== true &&
+      resolvedFloorMode === THEME_FLOOR_MODES.STAGE;
     runtime.spotLight.castShadow = false;
 
     const materialSettings = {

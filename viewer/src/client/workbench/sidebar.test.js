@@ -40,6 +40,7 @@ import {
 import {
   cloneThemePresetSettings,
   CUSTOM_THEME_ID,
+  DEFAULT_THEME_ID,
   normalizeThemeSettings,
   SYSTEM_THEME_ID
 } from "cadjs/lib/themeSettings.js";
@@ -1159,22 +1160,27 @@ test("selecting a preset stores just the id, with no settings snapshot", () => {
   });
 });
 
-test("the default theme is system, and storing it clears the key", () => {
+test("the default theme is workbench-light, and storing it clears the key", () => {
   withThemeStorage((storage) => {
-    assert.equal(readThemeSettingsState().themeId, SYSTEM_THEME_ID);
+    assert.equal(readThemeSettingsState().themeId, DEFAULT_THEME_ID);
     assert.equal(writeThemeState("blue"), true);
     assert.notEqual(storage.getItem(THEME_STORAGE_KEY), null);
-    assert.equal(writeThemeState(SYSTEM_THEME_ID), true);
+    assert.equal(writeThemeState(DEFAULT_THEME_ID), true);
     assert.equal(storage.getItem(THEME_STORAGE_KEY), null);
   });
 });
 
-test("system resolves to the light or dark preset from the OS preference", () => {
+test("default theme stays light regardless of OS preference while explicit system still follows OS", () => {
   withThemeStorage(() => {
     assert.deepEqual(
       readThemeSettingsState({ prefersDark: false }).settings,
       cloneThemePresetSettings("workbench-light")
     );
+    assert.deepEqual(
+      readThemeSettingsState({ prefersDark: true }).settings,
+      cloneThemePresetSettings("workbench-light")
+    );
+    writeThemeState(SYSTEM_THEME_ID);
     assert.deepEqual(
       readThemeSettingsState({ prefersDark: true }).settings,
       cloneThemePresetSettings("workbench-dark")
@@ -1244,7 +1250,7 @@ test("custom cannot be active without a custom slot to point at", () => {
   withThemeStorage((storage) => {
     assert.equal(writeThemeState(CUSTOM_THEME_ID), true);
     assert.equal(storage.getItem(THEME_STORAGE_KEY), null);
-    assert.equal(readThemeSettingsState().themeId, SYSTEM_THEME_ID);
+    assert.equal(readThemeSettingsState().themeId, DEFAULT_THEME_ID);
   });
 });
 
@@ -1256,7 +1262,7 @@ test("theme persistence ignores payloads from older storage versions", () => {
       themes: [{ id: "custom:shop-dark", label: "Shop dark", theme: cloneThemePresetSettings("blue") }]
     }));
     const state = readThemeSettingsState();
-    assert.equal(state.themeId, SYSTEM_THEME_ID);
+    assert.equal(state.themeId, DEFAULT_THEME_ID);
     assert.deepEqual(state.settings, cloneThemePresetSettings("workbench-light"));
   });
 });

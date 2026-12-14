@@ -17,7 +17,6 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import CadRenderPane from "./workbench/CadRenderPane";
 import FileViewerSidebar from "./workbench/FileViewerSidebar";
 import {
-  ThemeEditorPanel,
   buildDisplaySettingsTab
 } from "./workbench/ThemeSettingsPopover";
 import { DXF_PREVIEW_REFERENCE_THICKNESS_MM } from "cadjs/lib/dxf/previewGlb";
@@ -75,10 +74,9 @@ import {
   LIGHT_COLOR_SCHEME_ID
 } from "@/ui/colorScheme";
 import {
-  CUSTOM_THEME_ID,
-  getThemePresetIdForSettings,
+  cloneThemePresetSettings,
+  DEFAULT_THEME_PRESET_ID,
   inferThemeSettingsSceneTone,
-  normalizeThemeSettings,
   resolveThemeSettingsBackdropColor,
   resolveThemeSettingsForColorMode
 } from "cadjs/lib/themeSettings";
@@ -164,17 +162,12 @@ import {
 } from "cadjs/lib/render/meshCost";
 import {
   cadWorkspaceDefaultFileSheetWidthForViewport,
-  createDirectorySessionThemeSlice,
   cloneDrawingStrokes,
   cloneTabSnapshot,
   createTabRecord,
   drawingStrokesEqual,
   readCadDirectorySessionState,
-  readThemeSettingsState,
-  readDirectoryThemeSettingsState,
   writeCadDirectorySessionState,
-  writeThemeState,
-  writeThemeSettings,
   tabSnapshotEqual,
   CAD_WORKSPACE_DEFAULT_SIDEBAR_WIDTH,
   CAD_WORKSPACE_DEFAULT_TAB_TOOLS_WIDTH
@@ -186,10 +179,6 @@ import {
   readFileSessionState,
   writeFileSessionState
 } from "@/workbench/fileSessionState";
-import {
-  CAD_DIRECTORY_STORAGE_EVENT_ACTION,
-  cadDirectoryStorageEventAction
-} from "@/workbench/storageEvents";
 import {
   clampNumber,
   shallowObjectValuesEqual,
@@ -1035,12 +1024,12 @@ export default function CadWorkspace({
   const [fileSheetOpenIntent, setFileSheetOpenIntent] = useState(readInitialFileSheetOpen);
   const [viewerAlertOpen, setViewerAlertOpen] = useState(false);
   const [viewerRuntimeAlert, setViewerRuntimeAlert] = useState(null);
-  // One active theme id plus at most one custom settings blob. Presets are
-  // read-only; editing anything moves the active theme to "custom".
-  const [themeState, setThemeState] = useState(() => readDirectoryThemeSettingsState());
-  const themeSettings = themeState.settings;
-  const themeId = themeState.themeId;
-  const [themeEditing, setThemeEditing] = useState(false);
+  // 2026-12-14：固定单一工程 CAD 渲染模板（对齐中望云视觉效果），不再读取/写入
+  // 本地主题缓存，也不暴露主题设置面板，确保全终端打开效果一致。
+  const themeSettings = useMemo(
+    () => cloneThemePresetSettings(DEFAULT_THEME_PRESET_ID),
+    []
+  );
   // Which way a drawing is being looked at. Session state on purpose: it is a way of looking
   // at the model open right now, not a preference worth outliving the tab.
   const [drawingViewMode, setDrawingViewMode] = useState("3d");
@@ -3129,10 +3118,6 @@ export default function CadWorkspace({
       return nextOpen;
     });
   }, [recordManualFileSheetOpen, selectedKey, setTabToolsOpen]);
-  const directorySessionThemeSlice = useMemo(
-    () => createDirectorySessionThemeSlice(themeState),
-    [themeState]
-  );
   useEffect(() => {
     writeCadDirectorySessionState({
       fileViewerOpen: sidebarOpen,
@@ -3142,8 +3127,7 @@ export default function CadWorkspace({
       fileSheetOpen: selectedFileSheetKind && selectedFileSheetKind !== "step"
         ? tabToolsOpen
         : readDirectorySessionState().fileSheetOpen,
-      fileSheetWidthPx: fileSheetWidthIsCustom ? tabToolsWidth : defaultFileSheetWidth,
-      theme: directorySessionThemeSlice
+      fileSheetWidthPx: fileSheetWidthIsCustom ? tabToolsWidth : defaultFileSheetWidth
     }, {
       defaultFileSheetWidthPx: defaultFileSheetWidth,
       onWriteError: handlePersistenceWriteError
@@ -3158,8 +3142,7 @@ export default function CadWorkspace({
     sidebarOpen,
     sidebarWidth,
     tabToolsOpen,
-    tabToolsWidth,
-    directorySessionThemeSlice
+    tabToolsWidth
   ]);
 
   useEffect(() => {
@@ -3168,46 +3151,11 @@ export default function CadWorkspace({
     }
     setTabToolsWidth(defaultFileSheetWidth);
   }, [defaultFileSheetWidth, fileSheetWidthIsCustom]);
-  // The file sheet and the theme sidebar are the same right-hand panel with
-  // different contents: one open flag, one width, one resize handle, one inset
-  // on the 3D viewport. Anything that sizes or offsets the panel uses this.
   const desktopRightPanelOpen = isDesktop && !previewMode && (
-    themeEditing ||
-    (tabToolsOpen && !!selectedFileSheetKind && selectedFileSheetHasSections)
+    tabToolsOpen && !!selectedFileSheetKind && selectedFileSheetHasSections
   );
   const effectiveSidebarOpen = sidebarOpen && !previewMode && !singleFileMode;
   const desktopSidebarOpen = isDesktop && effectiveSidebarOpen && !previewMode && !singleFileMode;
-
-  // Selecting a preset (or System) is the only "reset": it swaps the active
-  // theme wholesale. The custom slot is kept so the user can flip back to it.
-  const selectTheme = useCallback((nextThemeId) => {
-    writeThemeState(nextThemeId, { onWriteError: handlePersistenceWriteError });
-    setThemeState(readThemeSettingsState());
-  }, [handlePersistenceWriteError]);
-
-  // Any settings edit lands in the single custom slot and makes it active,
-  // unless it happens to reproduce a preset exactly.
-  const updateThemeSettings = useCallback((updater) => {
-    setThemeState((current) => {
-      const next = typeof updater === "function" ? updater(current.settings) : updater;
-      const settings = normalizeThemeSettings(next);
-      writeThemeSettings(settings, { onWriteError: handlePersistenceWriteError });
-      const matchingPresetId = getThemePresetIdForSettings(settings);
-      return {
-        themeId: matchingPresetId || CUSTOM_THEME_ID,
-        custom: matchingPresetId ? current.custom : settings,
-        settings
-      };
-    });
-  }, [handlePersistenceWriteError]);
-
-  // The theme sidebar and the file sheet are mutually exclusive. Opening one
-  // closes the other outright — rather than merely hiding it behind the new
-  // panel — so that closing the panel you opened leaves nothing open, and the
-  // other sidebar has to be reopened deliberately.
-  const closeThemeEditor = useCallback(() => {
-    setThemeEditing(false);
-  }, []);
 
   // DXF settings are PER FILE, remembered for the session: each drawing keeps its own
   // thickness/bends/style/layers in sessionStorage under its entry key, so switching files
@@ -3417,17 +3365,6 @@ export default function CadWorkspace({
     }
   }, [drawingViewMode]);
 
-  const handleToggleThemeEditor = useCallback(() => {
-    setThemeEditing((current) => {
-      if (current) {
-        return false;
-      }
-      setViewerAlertOpen(false);
-      setTabToolsOpen(false);
-      return true;
-    });
-  }, [setTabToolsOpen]);
-
   const handleViewerAlertChange = useCallback((nextAlert) => {
     setViewerRuntimeAlert(nextAlert || null);
   }, []);
@@ -3531,7 +3468,7 @@ export default function CadWorkspace({
     tabToolsResizeStateRef.current = {
       startX: event.clientX,
       startWidth: nextWidth,
-      side: themeEditing ? "right" : "left"
+      side: "left"
     };
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
@@ -3541,8 +3478,7 @@ export default function CadWorkspace({
     layoutViewportWidth,
     sidebarWidth,
     setFileSheetWidthIsCustom,
-    tabToolsWidth,
-    themeEditing
+    tabToolsWidth
   ]);
 
   const resetSelectionForStepUpdate = useCallback(() => {
@@ -4253,25 +4189,6 @@ export default function CadWorkspace({
       document.documentElement.style.removeProperty("--cad-scene-backdrop");
     };
   }, [resolvedThemeSettings]);
-
-  useEffect(() => {
-    const handleStorage = (event) => {
-      const action = cadDirectoryStorageEventAction(event.key);
-      if (action === CAD_DIRECTORY_STORAGE_EVENT_ACTION.IGNORE) {
-        return;
-      }
-      try {
-        setThemeState(readThemeSettingsState());
-      } catch (error) {
-        console.warn("Failed to sync theme from another tab", error);
-      }
-    };
-
-    window.addEventListener("storage", handleStorage);
-    return () => {
-      window.removeEventListener("storage", handleStorage);
-    };
-  }, []);
 
   useEffect(() => {
     selectedReferenceIdsRef.current = selectedReferenceIds;
@@ -8086,16 +8003,6 @@ export default function CadWorkspace({
       return;
     }
     setViewerAlertOpen(false);
-    // Opening the file sheet while the theme sidebar is up replaces it.
-    if (themeEditing) {
-      setThemeEditing(false);
-      recordManualFileSheetOpen(selectedKey, true);
-      setTabToolsOpen(true);
-      if (!isDesktop) {
-        setSidebarOpen(false);
-      }
-      return;
-    }
     setTabToolsOpen((current) => {
       const nextOpen = !current;
       recordManualFileSheetOpen(selectedKey, nextOpen);
@@ -8104,7 +8011,7 @@ export default function CadWorkspace({
       }
       return nextOpen;
     });
-  }, [themeEditing, isDesktop, recordManualFileSheetOpen, selectedFileSheetKind, selectedKey, setTabToolsOpen]);
+  }, [isDesktop, recordManualFileSheetOpen, selectedFileSheetKind, selectedKey, setTabToolsOpen]);
 
   const handleDownloadFileAsset = useCallback((entry, asset = "output", assetInfo = null) => {
     const fileRef = entry ? fileKey(entry) : "";
@@ -8353,7 +8260,6 @@ export default function CadWorkspace({
     setScreenshotStatus,
     previewMode,
     viewerAlertOpen,
-    themeSheetOpen: false,
     tabToolsOpen,
     isDesktop,
     sidebarOpen,
@@ -8365,7 +8271,6 @@ export default function CadWorkspace({
     handleRedoDrawing,
     setPreviewMode,
     setViewerAlertOpen,
-    setThemeEditing,
     setTabToolsOpen,
     setSidebarOpen,
     setTabToolMode
@@ -8399,7 +8304,6 @@ export default function CadWorkspace({
       sidebarOpen,
       tabToolsOpen,
       tabToolMode,
-      themeEditing,
       viewerAlertOpen
     };
     setCopyStatus("");
@@ -8408,7 +8312,6 @@ export default function CadWorkspace({
     setDrawingUndoStack([]);
     setDrawingRedoStack([]);
     setViewerAlertOpen(false);
-    setThemeEditing(false);
     setSidebarOpen(false);
     setTabToolsOpen(false);
     setPreviewMode(true);
@@ -8435,7 +8338,6 @@ export default function CadWorkspace({
     setPreviewMode(false);
     if (previousUiState) {
       setViewerAlertOpen(previousUiState.viewerAlertOpen);
-      setThemeEditing(previousUiState.themeEditing);
       setSidebarOpen(previousUiState.sidebarOpen);
       setTabToolsOpen(previousUiState.tabToolsOpen);
       setTabToolMode(previousUiState.tabToolMode);
@@ -8490,7 +8392,7 @@ export default function CadWorkspace({
     activeReferenceTreeNodeId;
   const canUndoDrawing = drawingUndoStack.length > 0;
   const canRedoDrawing = drawingRedoStack.length > 0;
-  const fileSheetOpen = !!selectedFileSheetKind && selectedFileSheetHasSections && tabToolsOpen && !previewMode && !themeEditing;
+  const fileSheetOpen = !!selectedFileSheetKind && selectedFileSheetHasSections && tabToolsOpen && !previewMode;
   const activeSidebarWidth = desktopSidebarOpen
     ? resolvedDesktopPanelWidths.sidebarWidth
     : 0;
@@ -8514,9 +8416,9 @@ export default function CadWorkspace({
     : DEFAULT_SIDEBAR_WIDTH;
   const viewportFrameInsets = {
     top: previewMode ? 0 : CAD_WORKSPACE_TOP_BAR_HEIGHT,
-    right: themeEditing ? activeSheetWidth : 0,
+    right: 0,
     bottom: 0,
-    // STEP 模型面板（左侧展开）时视口整体右移避让，与右侧主题面板的左移避让对称；
+    // STEP 模型面板（左侧展开）时视口整体右移避让；
     // max 覆盖面板比文件列表窄的边界情况。
     left: fileSheetOpen ? Math.max(activeSidebarWidth, activeSheetWidth) : activeSidebarWidth
   };
@@ -8716,8 +8618,6 @@ export default function CadWorkspace({
           fileSheetKind={selectedFileSheetHasSections ? selectedFileSheetKind : ""}
           fileSheetOpen={fileSheetOpen}
           onToggleFileSheet={handleToggleFileSheet}
-          themeEditing={themeEditing}
-          onToggleThemeEditor={handleToggleThemeEditor}
           placeholderLabel={assetKeyMode ? "3D 预览" : "选择文件"}
         />
 
@@ -9098,21 +8998,6 @@ export default function CadWorkspace({
                 onRetry={assetKeyLoadFailed ? handleRetryAssetKey : undefined}
               />
             </div>
-
-            {themeEditing ? (
-              <ThemeEditorPanel
-                open
-                isDesktop={isDesktop}
-                width={activeSheetWidth || tabToolsWidth}
-                onClose={closeThemeEditor}
-                onStartResize={handleStartFileSheetResize}
-                themeSettings={themeSettings}
-                themeId={themeId}
-                resolvedColorSchemeMode={resolvedColorSchemeMode}
-                onSelectTheme={selectTheme}
-                updateThemeSettings={updateThemeSettings}
-              />
-            ) : null}
 
           </div>
         </div>

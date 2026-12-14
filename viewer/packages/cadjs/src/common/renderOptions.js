@@ -271,14 +271,13 @@ export function applyLighting(scene, themeSettings) {
     light.visible = enabled;
     scene.add(light);
   };
-  addIfEnabled(
-    new THREE.HemisphereLight(
-      lighting.hemisphere?.skyColor || "#ffffff",
-      lighting.hemisphere?.groundColor || "#101014",
-      toFiniteNumber(lighting.hemisphere?.intensity, 1)
-    ),
-    lighting.hemisphere?.enabled !== false
+  const hemisphere = new THREE.HemisphereLight(
+    lighting.hemisphere?.skyColor || "#ffffff",
+    lighting.hemisphere?.groundColor || "#101014",
+    toFiniteNumber(lighting.hemisphere?.intensity, 1)
   );
+  hemisphere.position.set(0, 0, 1);
+  addIfEnabled(hemisphere, lighting.hemisphere?.enabled !== false);
   addIfEnabled(
     new THREE.AmbientLight(lighting.ambient?.color || "#ffffff", toFiniteNumber(lighting.ambient?.intensity, 0.2)),
     lighting.ambient?.enabled !== false
@@ -566,7 +565,9 @@ export function configurePngRenderer(width, height, job, themeSettings, {
     preserveDrawingBuffer: true
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMapping = themeSettings.lighting?.toneMapping === "aces"
+    ? THREE.ACESFilmicToneMapping
+    : THREE.NoToneMapping;
   renderer.toneMappingExposure = Math.max(toFiniteNumber(themeSettings.lighting?.toneMappingExposure, 1), 0.05);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;

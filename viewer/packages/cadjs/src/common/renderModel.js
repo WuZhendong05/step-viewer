@@ -19,15 +19,13 @@ function addLight(scene, light, enabled = true) {
 
 function applyViewportLighting(THREE, scene, theme = {}) {
   const lighting = theme.lighting || {};
-  addLight(
-    scene,
-    new THREE.HemisphereLight(
-      lighting.hemisphere?.skyColor || "#ffffff",
-      lighting.hemisphere?.groundColor || "#101014",
-      toFiniteNumber(lighting.hemisphere?.intensity, 0)
-    ),
-    lighting.hemisphere?.enabled === true
+  const hemisphere = new THREE.HemisphereLight(
+    lighting.hemisphere?.skyColor || "#ffffff",
+    lighting.hemisphere?.groundColor || "#101014",
+    toFiniteNumber(lighting.hemisphere?.intensity, 0)
   );
+  hemisphere.position.set(0, 0, 1);
+  addLight(scene, hemisphere, lighting.hemisphere?.enabled === true);
   addLight(
     scene,
     new THREE.AmbientLight(
