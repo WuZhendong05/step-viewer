@@ -33,15 +33,16 @@ def resolve_asset_status(
     asset_key: str,
     *,
     obj_store: object_store_mod.OssObjectStore,
-    store: asset_store_mod.AssetStore,
+    store: asset_store_mod.AssetStoreBase,
 ) -> tuple[str, dict | None]:
     """Resolve current asset status (ready | building | failed | stale | not_found).
 
-    Self-heals SQLite against OSS when a package already exists for the current
-    ``schemaTag`` (e.g., built by another worker or after local DB reset).
+    Self-heals metadata DB against OSS when a package already exists for the current
+    ``schemaTag`` (e.g., built by another worker or after DB reset).
     """
     key = object_store_mod.validate_asset_key(asset_key)
     schema_tag = current_schema_tag()
+    package_base_url = obj_store.public_package_base_url(key, schema_tag)
     rec = store.get(key)
     if rec and rec.get("status") == "ready" and rec.get("schemaTag") == schema_tag:
         return "ready", rec
@@ -52,7 +53,9 @@ def resolve_asset_status(
             key,
             schema_tag=schema_tag,
             file_name=(rec or {}).get("fileName", ""),
-            has_source=True,
+            oss_url=package_base_url,
+            step_bytes=int((rec or {}).get("stepBytes") or 0),
+            glb_gz_bytes=int((rec or {}).get("glbGzBytes") or 0),
         )
         return "ready", healed
     if rec and rec.get("status") == "failed" and rec.get("schemaTag") == schema_tag:
@@ -61,16 +64,16 @@ def resolve_asset_status(
         if obj_store.exists(obj_store.source_step_object_key(key)):
             now = time.time()
             return "stale", {
+                "id": 0,
                 "key": key,
                 "status": "stale",
+                "isDedup": False,
                 "schemaTag": "",
                 "fileName": "",
+                "ossUrl": package_base_url,
                 "stepBytes": 0,
-                "glbBytes": 0,
                 "glbGzBytes": 0,
-                "componentCount": 0,
-                "hasSource": True,
-                "errorCode": "",
+                "buildMs": 0,
                 "errorMsg": "",
                 "createdAt": now,
                 "updatedAt": now,
@@ -85,7 +88,7 @@ def ensure_asset_package(
     asset_key: str,
     *,
     obj_store: object_store_mod.OssObjectStore,
-    store: asset_store_mod.AssetStore,
+    store: asset_store_mod.AssetStoreBase,
     file_name: str = "",
     priority: int = 0,
     claim: bool = False,
@@ -110,7 +113,9 @@ def ensure_asset_package(
                 key,
                 schema_tag=schema_tag,
                 file_name=file_name or (rec or {}).get("fileName", ""),
-                has_source=True,
+                oss_url=package_base_url,
+                step_bytes=int((rec or {}).get("stepBytes") or 0),
+                glb_gz_bytes=int((rec or {}).get("glbGzBytes") or 0),
             )
         return {
             "ok": True,
@@ -183,6 +188,7 @@ def ensure_asset_package(
             key,
             schema_tag=schema_tag,
             file_name=eff_name,
+            oss_url=package_base_url,
             step_bytes=len(step_bytes),
         )
 
@@ -206,6 +212,7 @@ def ensure_asset_package(
                     key,
                     schema_tag=schema_tag,
                     file_name=eff_name,
+                    oss_url=package_base_url,
                     error_code="build_failed",
                     error_msg=err,
                 )
@@ -230,6 +237,7 @@ def ensure_asset_package(
                 key,
                 schema_tag=schema_tag,
                 file_name=eff_name,
+                oss_url=package_base_url,
                 error_code="asset_build_error",
                 error_msg=str(exc),
             )
@@ -244,15 +252,15 @@ def ensure_asset_package(
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+        build_ms = max(1, int(round((t_upload - t0) * 1000)))
         store.mark_ready(
             key,
             schema_tag=schema_tag,
             file_name=eff_name,
+            oss_url=upload_stats["packageBaseUrl"],
             step_bytes=len(step_bytes),
-            glb_bytes=upload_stats["glbBytes"],
             glb_gz_bytes=upload_stats["glbGzBytes"],
-            component_count=upload_stats["componentCount"],
-            has_source=True,
+            build_ms=build_ms,
         )
         timing_mod.log_timing(
             "asset_ensure",

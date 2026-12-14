@@ -268,21 +268,31 @@ class AssetsApiTest(unittest.TestCase):
         # Verbose mode exposes diagnostic stats when requested
         st_v, verbose_data = self._req("GET", f"/api/v1/assets/{STEP_SHA}?verbose=1")
         self.assertEqual(st_v, 200)
-        self.assertEqual(verbose_data["componentCount"], 1)
+        self.assertGreater(verbose_data["id"], 0)
+        self.assertGreater(verbose_data["buildMs"], 0)
+        self.assertIn("ossUrl", verbose_data)
         self.assertIn("packageBaseUrl", verbose_data)
 
-        # 2. Dedup fast-path via fileSha256 MUST NOT fetch stepUrl again!
+        # 2. Dedup fast-path via fileSha256 MUST NOT fetch stepUrl again, and still records a new row!
         hits_before = _FakeStepHostHandler.hits
         status2, data2 = self._req(
             "POST",
             "/api/v1/assets?verbose=1",
-            json.dumps({"stepUrl": step_url, "fileSha256": STEP_SHA}).encode("utf-8"),
+            json.dumps({"stepUrl": step_url, "stepName": "renamed_bracket.step", "fileSha256": STEP_SHA}).encode("utf-8"),
             {"Content-Type": "application/json"},
         )
         self.assertEqual(status2, 200)
         self.assertTrue(data2["dedup"])
+        self.assertTrue(data2["isDedup"])
         self.assertEqual(data2["status"], "ready")
         self.assertEqual(_FakeStepHostHandler.hits, hits_before)
+        rows = self.store.list_by_key(STEP_SHA)
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(rows[0]["id"], rows[1]["id"])
+        self.assertEqual(rows[0]["fileName"], "bracket.step")
+        self.assertEqual(rows[1]["fileName"], "renamed_bracket.step")
+        self.assertFalse(rows[0]["isDedup"])
+        self.assertTrue(rows[1]["isDedup"])
 
         # 3. Batch status lookup (slim default)
         missing_key = "f" * 64

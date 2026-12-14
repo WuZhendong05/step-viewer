@@ -103,10 +103,10 @@ def _get_object_store() -> object_store_mod.OssObjectStore | None:
     return object_store_mod.get_default_object_store()
 
 
-def _get_asset_store() -> asset_store_mod.AssetStore:
+def _get_asset_store() -> asset_store_mod.AssetStoreBase:
     if _Ctx.asset_store is not None:
         return _Ctx.asset_store
-    return asset_store_mod.get_asset_store(backend_mod._link_upload_root())
+    return asset_store_mod.get_asset_store(backend_mod._link_upload_root(), worker_offset=1)
 
 
 def _is_loopback_host(host: str) -> bool:

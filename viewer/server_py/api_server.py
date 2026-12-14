@@ -565,10 +565,10 @@ def _get_object_store() -> object_store_mod.OssObjectStore | None:
     return object_store_mod.get_default_object_store()
 
 
-def _get_asset_store() -> asset_store_mod.AssetStore:
+def _get_asset_store() -> asset_store_mod.AssetStoreBase:
     if _Ctx.asset_store is not None:
         return _Ctx.asset_store
-    return asset_store_mod.get_asset_store(backend_mod._link_upload_root())
+    return asset_store_mod.get_asset_store(backend_mod._link_upload_root(), worker_offset=0)
 
 
 def _is_verbose_query(query_str: str) -> bool:
@@ -602,17 +602,18 @@ def _asset_payload(
         if err:
             payload["error"] = err
     if verbose:
+        pkg_url = record.get("ossUrl") or obj_store.public_package_base_url(key, schema_tag)
         payload.update(
             {
+                "id": record.get("id") or 0,
                 "schemaTag": schema_tag,
                 "fileName": record.get("fileName") or "",
-                "packageBaseUrl": obj_store.public_package_base_url(key, schema_tag),
+                "ossUrl": pkg_url,
+                "packageBaseUrl": pkg_url,
                 "stepBytes": int(record.get("stepBytes") or 0),
-                "glbBytes": int(record.get("glbBytes") or 0),
                 "glbGzBytes": int(record.get("glbGzBytes") or 0),
-                "componentCount": int(record.get("componentCount") or 0),
-                "hasSource": bool(record.get("hasSource")),
-                "errorCode": record.get("errorCode") or "",
+                "buildMs": int(record.get("buildMs") or 0),
+                "isDedup": bool(record.get("isDedup")),
                 "errorMsg": record.get("errorMsg") or "",
                 "createdAt": record.get("createdAt"),
                 "updatedAt": record.get("updatedAt"),
@@ -1159,14 +1160,18 @@ class Handler(BaseHTTPRequestHandler):
             features_url = ""
             if features_bytes is not None:
                 features_url = obj_store.upload_features(file_sha256, feature_scope, features_bytes)["url"]
-            rec = store.get(file_sha256)
-            if not rec or rec.get("status") != "ready" or rec.get("schemaTag") != schema_tag:
-                rec = store.mark_ready(
-                    file_sha256,
-                    schema_tag=schema_tag,
-                    file_name=source.get("name") or (rec or {}).get("fileName", ""),
-                    has_source=True,
-                )
+            prev = store.get(file_sha256)
+            rec = store.record_upload(
+                file_sha256,
+                status="ready",
+                is_dedup=True,
+                schema_tag=schema_tag,
+                file_name=source.get("name") or (prev or {}).get("fileName", ""),
+                oss_url=obj_store.public_package_base_url(file_sha256, schema_tag),
+                step_bytes=int((prev or {}).get("stepBytes") or 0),
+                glb_gz_bytes=int((prev or {}).get("glbGzBytes") or 0),
+                build_ms=0,
+            )
             _send_asset(200, rec, dedup=True, features_url=features_url)
             return
 
@@ -1194,18 +1199,23 @@ class Handler(BaseHTTPRequestHandler):
         if features_bytes is not None:
             features_url = obj_store.upload_features(asset_key, feature_scope, features_bytes)["url"]
 
+        package_base_url = obj_store.public_package_base_url(asset_key, schema_tag)
+
         # Content-addressed dedup against OSS (catches duplicates even without fileSha256).
         if obj_store.package_exists(asset_key, schema_tag):
             obj_store.upload_source_step(asset_key, step_bytes, skip_if_exists=True)
-            rec = store.get(asset_key)
-            if not rec or rec.get("status") != "ready" or rec.get("schemaTag") != schema_tag:
-                rec = store.mark_ready(
-                    asset_key,
-                    schema_tag=schema_tag,
-                    file_name=file_name,
-                    step_bytes=len(step_bytes),
-                    has_source=True,
-                )
+            prev = store.get(asset_key)
+            rec = store.record_upload(
+                asset_key,
+                status="ready",
+                is_dedup=True,
+                schema_tag=schema_tag,
+                file_name=file_name,
+                oss_url=package_base_url,
+                step_bytes=len(step_bytes),
+                glb_gz_bytes=int((prev or {}).get("glbGzBytes") or 0),
+                build_ms=0,
+            )
             _send_asset(200, rec, dedup=True, features_url=features_url)
             return
 
@@ -1217,15 +1227,14 @@ class Handler(BaseHTTPRequestHandler):
             store.is_actively_building(existing)
             and (existing or {}).get("schemaTag") == schema_tag
         )
-        rec = (
-            existing
-            if already_building
-            else store.mark_building(
-                asset_key,
-                schema_tag=schema_tag,
-                file_name=file_name,
-                step_bytes=len(step_bytes),
-            )
+        rec = store.record_upload(
+            asset_key,
+            status="building",
+            is_dedup=already_building,
+            schema_tag=schema_tag,
+            file_name=file_name,
+            oss_url=package_base_url,
+            step_bytes=len(step_bytes),
         )
 
         if wait_for_build:
@@ -1396,7 +1405,7 @@ def main(argv=None):
     _Ctx.prewarm_timeout = max(1, int(args.prewarm_timeout))
     _Ctx.oss_config_file = (args.oss_config_file or "").strip()
     _Ctx.object_store = None
-    _Ctx.asset_store = asset_store_mod.get_asset_store(upload_root)
+    _Ctx.asset_store = asset_store_mod.get_asset_store(upload_root, worker_offset=0)
     _Ctx.prewarm_executor = (
         concurrent.futures.ThreadPoolExecutor(max_workers=max(1, int(args.prewarm_workers)))
         if _Ctx.prewarm else None
@@ -1445,6 +1454,7 @@ def main(argv=None):
     _start_optional_cache_pruner()
     print(f"CAD upload API listening on http://{args.host}:{_Ctx.port}/ (auth: off)")
     print(f"  uploads root: {upload_root}")
+    print(f"  asset store: {_Ctx.asset_store.describe()}")
     print(f"  returned viewer URLs will advertise: {viewer_url}")
     print(f"  prewarm: {'on -> ' + _Ctx.prewarm_url if _Ctx.prewarm else 'off (lazy only)'}")
     print(f"  stepUrl fetch: on (any http/https, timeout {_Ctx.url_timeout}s, "

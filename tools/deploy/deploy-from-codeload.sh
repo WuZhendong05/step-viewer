@@ -283,10 +283,14 @@ then
   echo "  安装 build123d 0.11.1 + 钉版依赖…"
   pipi "build123d==0.11.1" "ocp_gordon==0.2.2" "ocpsvg==0.6.0"
   pipi -e "$APP_DIR/viewer/packages/cadgen" --no-deps
+  pipi "pymysql>=1.1"
   ok "CAD 依赖安装完成"
 else
   # 代码可能是 editable 安装，rsync 后无需重装；但保证记录一致
   pipi -e "$APP_DIR/viewer/packages/cadgen" --no-deps >/dev/null
+  if ! "$VENV_DIR/bin/python" -c "import pymysql" >/dev/null 2>&1; then
+    pipi "pymysql>=1.1"
+  fi
   ok "CAD 环境已存在，跳过安装"
 fi
 
