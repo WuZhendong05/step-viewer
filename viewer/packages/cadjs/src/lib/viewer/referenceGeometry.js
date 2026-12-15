@@ -1,10 +1,44 @@
 export const REFERENCE_HOVER_COLOR = "#8dc5ff";
 export const REFERENCE_SELECTED_COLOR = "#4f9dff";
 export const REFERENCE_CORNER_COLOR = "#2563eb";
+export const REFERENCE_HOVER_EDGE_COLOR = "#2563eb";
+export const REFERENCE_SELECTED_FACE_COLOR = "#8dc5ff";
+export const REFERENCE_SELECTED_EDGE_COLOR = "#1d4ed8";
+export const REFERENCE_HOVER_EDGE_WIDTH = 2.5;
+export const REFERENCE_SELECTED_EDGE_WIDTH = 2.5;
+export const REFERENCE_FACE_SELECTED_FILL_OPACITY = 1;
 export const REFERENCE_HIGHLIGHT_WIDTH_MULTIPLIER = 3;
 export const REFERENCE_HOVER_HIGHLIGHT_WIDTH_MULTIPLIER = REFERENCE_HIGHLIGHT_WIDTH_MULTIPLIER;
 export const REFERENCE_HOVER_FILL_OPACITY = 0.3;
 export const REFERENCE_SELECTED_FILL_OPACITY = 0.24;
+
+export function resolveReferenceHighlightStyle({
+  selectorType = "",
+  selected = false,
+  hovered = false,
+  edgeOpacity = 1
+} = {}) {
+  const isSelected = Boolean(selected);
+  const isHoveredOnly = Boolean(hovered) && !isSelected;
+  const clampedEdgeOpacity = Number.isFinite(Number(edgeOpacity))
+    ? Math.min(Math.max(Number(edgeOpacity), 0), 1)
+    : 1;
+  const isFace = selectorType === "face";
+  const showFill = isFace && isSelected;
+  const fillOpacity = showFill
+    ? Math.min(Math.max(REFERENCE_FACE_SELECTED_FILL_OPACITY * clampedEdgeOpacity, 0), 1)
+    : 0;
+
+  return {
+    showFill,
+    fillColor: REFERENCE_SELECTED_FACE_COLOR,
+    fillOpacity,
+    edgeColor: isHoveredOnly ? REFERENCE_HOVER_EDGE_COLOR : REFERENCE_SELECTED_EDGE_COLOR,
+    edgeOpacity: clampedEdgeOpacity,
+    edgeWidth: isHoveredOnly ? REFERENCE_HOVER_EDGE_WIDTH : REFERENCE_SELECTED_EDGE_WIDTH,
+    edgeRenderOrder: isHoveredOnly ? 27 : 26
+  };
+}
 
 function isPlanarFaceReference(reference) {
   const surfaceType = String(reference?.pickData?.surfaceType || reference?.pickData?.surface?.type || "")

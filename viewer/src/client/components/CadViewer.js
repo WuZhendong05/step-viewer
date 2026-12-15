@@ -147,7 +147,8 @@ import {
   buildVertexMarkerMesh,
   REFERENCE_CORNER_COLOR,
   REFERENCE_HIGHLIGHT_WIDTH_MULTIPLIER,
-  REFERENCE_SELECTED_COLOR
+  REFERENCE_SELECTED_COLOR,
+  resolveReferenceHighlightStyle
 } from "cadjs/lib/viewer/referenceGeometry";
 import { buildRuntimeInitializationAlert } from "cadjs/lib/viewer/webglSupport";
 import { DRAWING_TOOL } from "@/workbench/constants";
@@ -5738,9 +5739,6 @@ const CadViewer = forwardRef(function CadViewer({
 
     clearOverlayGroup(runtime, highlightGroup);
     clearOverlayGroup(runtime, faceFillGroup);
-    const selectedLineWidth = getHighlightEdgeThickness(displayEdgeSettings, viewerTheme);
-    const hoveredLineWidth = selectedLineWidth;
-    const highlightEdgeColor = getHighlightEdgeColor(displayEdgeSettings);
     const highlightEdgeOpacity = getHighlightEdgeOpacity(displayEdgeSettings);
 
     const highlightReferenceStates = new Map();
@@ -5749,19 +5747,20 @@ const CadViewer = forwardRef(function CadViewer({
       : activeSelectorRuntime?.referenceMap instanceof Map
         ? [...activeSelectorRuntime.referenceMap.values()]
         : [];
-    const addHighlightReference = (referenceId, { hovered = false } = {}) => {
+    const addHighlightReference = (referenceId, { selected = false, hovered = false } = {}) => {
       const normalizedReferenceId = String(referenceId || "").trim();
       if (!normalizedReferenceId) {
         return;
       }
       const current = highlightReferenceStates.get(normalizedReferenceId);
       if (current) {
+        current.selected = current.selected || selected;
         current.hovered = current.hovered || hovered;
         return;
       }
-      highlightReferenceStates.set(normalizedReferenceId, { hovered });
+      highlightReferenceStates.set(normalizedReferenceId, { selected, hovered });
     };
-    const addReferenceSelection = (referenceId, { hovered = false } = {}) => {
+    const addReferenceSelection = (referenceId, { selected = false, hovered = false } = {}) => {
       const normalizedReferenceId = String(referenceId || "").trim();
       const topologyReference = pickableReferenceMap.get(normalizedReferenceId) || activeSelectorRuntime?.referenceMap?.get(normalizedReferenceId) || null;
       if (!topologyReference) {
@@ -5773,7 +5772,7 @@ const CadViewer = forwardRef(function CadViewer({
               (childSelectorType === "face" || childSelectorType === "edge" || childSelectorType === "vertex") &&
               referenceMatchesOccurrenceSubtree(childReference, syntheticOccurrenceSelector)
             ) {
-              addHighlightReference(childReference?.id, { hovered });
+              addHighlightReference(childReference?.id, { selected, hovered });
             }
           }
         }
@@ -5788,7 +5787,7 @@ const CadViewer = forwardRef(function CadViewer({
             (childSelectorType === "face" || childSelectorType === "edge" || childSelectorType === "vertex") &&
             referenceMatchesOccurrenceSubtree(childReference, occurrenceSelector)
           ) {
-            addHighlightReference(childReference?.id, { hovered });
+            addHighlightReference(childReference?.id, { selected, hovered });
           }
         }
         return;
@@ -5802,15 +5801,15 @@ const CadViewer = forwardRef(function CadViewer({
             (childSelectorType === "face" || childSelectorType === "edge" || childSelectorType === "vertex") &&
             referenceMatchesShape(childReference, shapeSelector, occurrenceSelector)
           ) {
-            addHighlightReference(childReference?.id, { hovered });
+            addHighlightReference(childReference?.id, { selected, hovered });
           }
         }
         return;
       }
-      addHighlightReference(normalizedReferenceId, { hovered });
+      addHighlightReference(normalizedReferenceId, { selected, hovered });
     };
     for (const referenceId of Array.isArray(selectedReferenceIds) ? selectedReferenceIds : []) {
-      addReferenceSelection(referenceId);
+      addReferenceSelection(referenceId, { selected: true });
     }
     const normalizedHoveredReferenceId = String(hoveredReferenceId || "").trim();
     if (normalizedHoveredReferenceId) {
@@ -5827,6 +5826,7 @@ const CadViewer = forwardRef(function CadViewer({
         continue;
       }
 
+      const isSelected = Boolean(highlightState?.selected);
       const isHovered = Boolean(highlightState?.hovered);
       if (selectorType === "vertex") {
         const marker = buildVertexMarkerMesh(runtime, THREE, topologyReference, {
@@ -5839,7 +5839,12 @@ const CadViewer = forwardRef(function CadViewer({
         continue;
       }
 
-      const highlightColor = highlightEdgeColor;
+      const highlightStyle = resolveReferenceHighlightStyle({
+        selectorType,
+        selected: isSelected,
+        hovered: isHovered,
+        edgeOpacity: highlightEdgeOpacity
+      });
 
       const linePositions = selectorType === "edge"
         ? buildEdgeLinePositionsFromProxy(activeSelectorRuntime, topologyReference)
@@ -5847,29 +5852,28 @@ const CadViewer = forwardRef(function CadViewer({
       if (linePositions?.length) {
         const referenceVisibilityClass = selectorType === "edge"
           ? activeSelectorRuntime?.edges?.[topologyReference.rowIndex]?.visibilityClass || ""
-          : "";
-        const lineWidth = isHovered ? hoveredLineWidth : selectedLineWidth;
+          : "seam";
         const line = createScreenSpaceLineSegments(runtime, linePositions, {
-          color: highlightColor,
-          opacity: highlightEdgeOpacity,
-          lineWidth,
-          renderOrder: 26,
+          color: highlightStyle.edgeColor,
+          opacity: highlightStyle.edgeOpacity,
+          lineWidth: highlightStyle.edgeWidth,
+          renderOrder: highlightStyle.edgeRenderOrder,
           depthTest: selectorType !== "edge",
           depthWrite: false,
-          depthBias: topologyLineDepthBiasForWidth(lineWidth, { visibilityClass: referenceVisibilityClass })
+          depthBias: topologyLineDepthBiasForWidth(highlightStyle.edgeWidth, { visibilityClass: referenceVisibilityClass })
         });
         if (line) {
           highlightGroup.add(line);
         }
       }
 
-      if (selectorType === "face") {
+      if (selectorType === "face" && highlightStyle.showFill) {
         const fillGeometry = buildFaceFillGeometryFromDisplayMeshes(runtime, THREE, topologyReference) ||
           buildFaceFillGeometryFromProxy(runtime, THREE, activeSelectorRuntime, topologyReference);
         if (fillGeometry) {
-          const fillOpacity = highlightEdgeOpacity;
+          const fillOpacity = highlightStyle.fillOpacity;
           const fillMaterial = new THREE.MeshBasicMaterial({
-            color: highlightColor,
+            color: highlightStyle.fillColor,
             transparent: fillOpacity < 0.999,
             opacity: fillOpacity,
             depthTest: true,
