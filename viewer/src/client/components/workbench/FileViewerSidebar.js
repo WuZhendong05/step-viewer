@@ -511,7 +511,7 @@ export default function FileViewerSidebar({
         <SheetContent
           side="left"
           showCloseButton={false}
-          className="cad-glass-surface gap-0 p-0 text-sidebar-foreground"
+          className="cad-chrome-surface gap-0 p-0 text-sidebar-foreground"
           style={{
             width: MOBILE_FILE_VIEWER_WIDTH,
             maxWidth: DESKTOP_FILE_VIEWER_MAX_WIDTH
@@ -549,7 +549,7 @@ export default function FileViewerSidebar({
   return (
     <aside
       className={cn(
-        "cad-glass-surface pointer-events-auto z-30 flex h-full max-w-[calc(100vw_-_0.75rem)] flex-col border-r border-sidebar-border text-sidebar-foreground",
+        "cad-chrome-surface pointer-events-auto z-30 flex h-full max-w-[calc(100vw_-_0.75rem)] flex-col border-r border-sidebar-border text-sidebar-foreground",
         isMobile
           ? "absolute inset-y-0 left-0 shadow-xl"
           : "relative shrink-0"

@@ -36,11 +36,11 @@ const CURVE_LABELS = Object.freeze({
   bspline: "样条曲线"
 });
 
-// Onshape-style axis colour coding for coordinate triples.
+// Onshape-style axis colour coding for coordinate triples (aligned with global engineering axes).
 const AXES = Object.freeze([
-  { key: "X", className: "text-rose-500 dark:text-rose-400" },
-  { key: "Y", className: "text-emerald-500 dark:text-emerald-400" },
-  { key: "Z", className: "text-sky-500 dark:text-sky-400" }
+  { key: "X", className: "text-red-600 dark:text-red-400" },
+  { key: "Y", className: "text-green-600 dark:text-green-400" },
+  { key: "Z", className: "text-blue-600 dark:text-blue-400" }
 ]);
 
 const SUMMARY_PATTERN = /^(.*?)\s+(area|length|volume)\s*=\s*([-\d.eE+]+)\s*$/;
@@ -97,14 +97,14 @@ function DetailHeader({ typeLabel, subtitle, selector }) {
     <>
       <div className="flex items-center gap-2 px-2 pb-1.5 pt-1">
         {subtitle ? (
-          <span className="min-w-0 truncate text-[15px] font-medium text-sidebar-foreground">{subtitle}</span>
+          <span className="min-w-0 truncate text-[14px] font-medium text-sidebar-foreground">{subtitle}</span>
         ) : null}
-        <span className="shrink-0 rounded-sm bg-muted px-1 py-0.5 font-mono text-[13px] text-muted-foreground">
+        <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[12px] leading-none text-muted-foreground">
           {typeLabel}
         </span>
         {selector ? (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1">
-            <code className="max-w-[8rem] truncate rounded-sm bg-muted px-1 py-0.5 font-mono text-[13px] text-muted-foreground">
+            <code className="max-w-[8rem] truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[12px] leading-none text-muted-foreground">
               {selector}
             </code>
           </span>
@@ -120,8 +120,8 @@ function DetailHeader({ typeLabel, subtitle, selector }) {
 function InfoRow({ label, children }) {
   return (
     <div className="flex items-baseline gap-3 px-2 py-1">
-      <span className="w-[4.5rem] shrink-0 text-[15px] text-muted-foreground">{label}</span>
-      <div className="min-w-0 flex-1 text-[15px] text-sidebar-foreground">{children}</div>
+      <span className="w-[4.5rem] shrink-0 text-[13.5px] text-muted-foreground">{label}</span>
+      <div className="min-w-0 flex-1 text-[14px] text-sidebar-foreground">{children}</div>
     </div>
   );
 }
@@ -264,7 +264,7 @@ export function StepReferenceSection({ references = [] }) {
     return (
       <div className="flex min-h-[4.5rem] flex-col items-center justify-center gap-1.5 px-4 py-5 text-center">
         <SquareMousePointer className="size-4 text-muted-foreground/45" strokeWidth={1.5} aria-hidden="true" />
-        <p className="text-[15px] text-muted-foreground">Select geometry to inspect</p>
+        <p className="text-[13px] text-muted-foreground">点选模型面或边查看几何属性</p>
       </div>
     );
   }
@@ -275,20 +275,20 @@ export function StepReferenceSection({ references = [] }) {
     <div className="flex min-w-0 flex-col pb-2">
       {count > 1 ? (
         <div className="flex items-center justify-between gap-2 border-b border-sidebar-border/60 px-2 py-1">
-          <span className="text-[15px] text-muted-foreground">{count} selected</span>
+          <span className="text-[13px] text-muted-foreground">{`已选 ${count} 项`}</span>
           <div className="inline-flex items-center gap-0.5">
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               className="size-5 text-muted-foreground hover:text-foreground"
-              aria-label="Previous element"
-              title="Previous element"
+              aria-label="上一项"
+              title="上一项"
               onClick={() => setIndex((current) => (current - 1 + count) % count)}
             >
               <ChevronLeft className="size-3.5" strokeWidth={2} aria-hidden="true" />
             </Button>
-            <span role="status" className="min-w-[2.75rem] text-center font-mono text-[15px] tabular-nums text-sidebar-foreground">
+            <span role="status" className="min-w-[2.75rem] text-center font-mono text-[13px] tabular-nums text-sidebar-foreground">
               {safeIndex + 1} / {count}
             </span>
             <Button
@@ -296,8 +296,8 @@ export function StepReferenceSection({ references = [] }) {
               variant="ghost"
               size="icon-xs"
               className="size-5 text-muted-foreground hover:text-foreground"
-              aria-label="Next element"
-              title="Next element"
+              aria-label="下一项"
+              title="下一项"
               onClick={() => setIndex((current) => (current + 1) % count)}
             >
               <ChevronRight className="size-3.5" strokeWidth={2} aria-hidden="true" />
@@ -316,9 +316,9 @@ export function buildStepReferenceTab({ references = [] } = {}) {
     id: FILE_SHEET_SECTION_IDS.STEP_REFERENCE,
     title: (
       <span className="flex min-w-0 items-center gap-1.5">
-        <span>Reference</span>
+        <span>参考信息</span>
         {count > 1 ? (
-          <span className="rounded-full bg-accent px-1.5 text-[13px] font-medium tabular-nums text-accent-foreground">
+          <span className="rounded-full bg-accent px-1.5 text-[11.5px] font-medium tabular-nums text-accent-foreground">
             {count}
           </span>
         ) : null}

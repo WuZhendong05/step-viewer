@@ -646,7 +646,7 @@ export default function CadWorkspaceTopBar({
 
   return (
     <header
-      className="cad-glass-surface pointer-events-auto flex h-11 shrink-0 items-center gap-2 border-b border-sidebar-border px-2 text-sidebar-foreground"
+      className="cad-chrome-surface pointer-events-auto flex h-11 shrink-0 items-center gap-2 border-b border-sidebar-border px-2.5 text-sidebar-foreground"
     >
       {showFileSheetToggle ? (
         <Button

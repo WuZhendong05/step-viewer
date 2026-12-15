@@ -10,13 +10,13 @@ import {
 import { cn } from "@/ui/utils";
 
 export const DOCK_SURFACE_CLASS =
-  "cad-glass-surface rounded-[6px] border border-sidebar-border text-sidebar-foreground shadow-[0_10px_28px_-10px_rgba(31,41,55,0.22),0_2px_6px_rgba(31,41,55,0.08)] dark:shadow-[0_14px_32px_-10px_rgba(0,0,0,0.55),0_2px_8px_rgba(0,0,0,0.35)]";
+  "cad-glass-surface rounded-[6px] border border-[var(--ui-float-border)] text-sidebar-foreground shadow-[var(--ui-shadow-float)]";
 
 export const DOCK_POPOVER_CLASS =
-  "rounded-[6px] border border-sidebar-border p-1.5 shadow-[0_14px_32px_-12px_rgba(31,41,55,0.28),0_2px_8px_rgba(31,41,55,0.1)] dark:shadow-[0_18px_36px_-10px_rgba(0,0,0,0.65),0_2px_8px_rgba(0,0,0,0.4)]";
+  "rounded-[6px] border border-[var(--ui-float-border)] p-1.5 shadow-[var(--ui-shadow-popover)]";
 
 export const DOCK_TOOLTIP_CLASS =
-  "rounded-[6px] px-2.5 py-1.5 text-xs font-normal leading-snug";
+  "rounded-[6px] border-[var(--ui-float-border)] px-2.5 py-1.5 text-xs font-normal leading-snug shadow-[var(--ui-shadow-popover)]";
 
 export function ToolbarButton({
   label,

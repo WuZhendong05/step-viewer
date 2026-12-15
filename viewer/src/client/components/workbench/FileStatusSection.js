@@ -134,8 +134,8 @@ function FileStatusTabContent({ items = [] }) {
                       size="icon-xs"
                       className="size-5 rounded-sm text-muted-foreground hover:text-sidebar-foreground"
                       onClick={(event) => handleCopyIssue(event, item)}
-                      aria-label={copiedItemId === item.id ? "Copied issue" : "Copy issue for agent"}
-                      title={copiedItemId === item.id ? "Copied" : "Copy issue for agent"}
+                      aria-label={copiedItemId === item.id ? "已复制问题" : "复制问题详情"}
+                      title={copiedItemId === item.id ? "已复制" : "复制问题详情"}
                     >
                       {copiedItemId === item.id ? (
                         <Check className="size-3" strokeWidth={2.25} aria-hidden="true" />
@@ -177,7 +177,7 @@ function FileStatusTabContent({ items = [] }) {
                       collapseExpandedItem(item.id);
                     }}
                   >
-                    Collapse
+                    收起
                   </Button>
                 </div>
               ) : null}
@@ -199,7 +199,7 @@ export function buildFileStatusTab(items = []) {
     id: FILE_SHEET_SECTION_IDS.FILE_STATUS,
     title: (
       <span className="flex min-w-0 items-center gap-1.5">
-        <span>Issues</span>
+        <span>告警</span>
         <Badge variant={headerMeta.badgeVariant} className={STATUS_COUNT_BADGE_CLASSES}>{statusItems.length}</Badge>
       </span>
     ),

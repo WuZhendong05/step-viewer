@@ -14,9 +14,9 @@ const ORIENTATION_FALLBACK = Object.freeze({
 });
 
 const AXIS_COLORS = Object.freeze({
-  x: { front: "#ff0000", dim: "rgba(255,0,0,0.55)" },
-  y: { front: "#00ff00", dim: "rgba(0,255,0,0.55)" },
-  z: { front: "#0000ff", dim: "rgba(0,0,255,0.55)" }
+  x: { front: "var(--ui-axis-x, #dc2626)", dim: "var(--ui-axis-x, #dc2626)" },
+  y: { front: "var(--ui-axis-y, #16a34a)", dim: "var(--ui-axis-y, #16a34a)" },
+  z: { front: "var(--ui-axis-z, #2563eb)", dim: "var(--ui-axis-z, #2563eb)" }
 });
 
 // 画布（viewBox）要比几何本身大一圈：标签中心落在「中心 + 60 × 1.28 = 76.8 单位」处，
@@ -32,7 +32,7 @@ const AXIS_VIEW_BOX = "-18 -18 176 176";
 // 「可见中心」留在原位——容器边长从 96 涨到 120，其中心相对左下角各移了 12px。
 const AXIS_SIZE = "7.5rem";
 const AXIS_COMPACT_SIZE_CLASS = "h-20 w-20";
-const AXIS_REST_OPACITY = 0.75;
+const AXIS_REST_OPACITY = 0.86;
 const AXIS_HOVER_OPACITY = 1;
 
 function normalizeAxis(axis, fallback) {

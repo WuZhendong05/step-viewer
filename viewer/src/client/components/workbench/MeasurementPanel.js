@@ -25,12 +25,12 @@ import { SNAP_KIND_LABELS } from "../viewer/measurementSnap";
 import { Button } from "../ui/button";
 
 const AXIS_META = Object.freeze({
-  dx: { label: "ΔX", dot: "bg-rose-500", bar: "bg-rose-500/80", text: "text-rose-600 dark:text-rose-400" },
-  x: { label: "X", dot: "bg-rose-500", bar: "bg-rose-500/80", text: "text-rose-600 dark:text-rose-400" },
-  dy: { label: "ΔY", dot: "bg-emerald-500", bar: "bg-emerald-500/80", text: "text-emerald-600 dark:text-emerald-400" },
-  y: { label: "Y", dot: "bg-emerald-500", bar: "bg-emerald-500/80", text: "text-emerald-600 dark:text-emerald-400" },
-  dz: { label: "ΔZ", dot: "bg-blue-500", bar: "bg-blue-500/80", text: "text-blue-600 dark:text-blue-400" },
-  z: { label: "Z", dot: "bg-blue-500", bar: "bg-blue-500/80", text: "text-blue-600 dark:text-blue-400" }
+  dx: { label: "ΔX", dot: "bg-red-600 dark:bg-red-500", bar: "bg-red-600/85 dark:bg-red-500/85", text: "text-red-600 dark:text-red-400" },
+  x: { label: "X", dot: "bg-red-600 dark:bg-red-500", bar: "bg-red-600/85 dark:bg-red-500/85", text: "text-red-600 dark:text-red-400" },
+  dy: { label: "ΔY", dot: "bg-green-600 dark:bg-green-500", bar: "bg-green-600/85 dark:bg-green-500/85", text: "text-green-600 dark:text-green-400" },
+  y: { label: "Y", dot: "bg-green-600 dark:bg-green-500", bar: "bg-green-600/85 dark:bg-green-500/85", text: "text-green-600 dark:text-green-400" },
+  dz: { label: "ΔZ", dot: "bg-blue-600 dark:bg-blue-500", bar: "bg-blue-600/85 dark:bg-blue-500/85", text: "text-blue-600 dark:text-blue-400" },
+  z: { label: "Z", dot: "bg-blue-600 dark:bg-blue-500", bar: "bg-blue-600/85 dark:bg-blue-500/85", text: "text-blue-600 dark:text-blue-400" }
 });
 
 const DISTANCE_MODE_OPTIONS = Object.freeze([
@@ -341,9 +341,11 @@ export default function MeasurementPanel({
     event.currentTarget.releasePointerCapture?.(event.pointerId);
   };
 
+  // 右上角 ViewCube 位于 top: 96px、尺寸 8.25rem(132px)，底边在 228px；
+  // 测量面板默认落在 top: 244px，留出 16px 呼吸间距避免遮挡 ViewCube 底部箭头。
   const panelStyle = position
     ? { left: `${position.x}px`, top: `${position.y}px` }
-    : { right: "16px", top: "212px" };
+    : { right: "16px", top: "244px" };
 
   // 收起态：轻量单行读数胶囊，不遮挡 3D 模型
   if (collapsed) {
@@ -351,7 +353,7 @@ export default function MeasurementPanel({
       <div
         ref={panelRef}
         style={panelStyle}
-        className="cad-glass-surface pointer-events-auto absolute z-30 flex items-center gap-2 rounded-md border border-sidebar-border px-2.5 py-2 text-xs text-sidebar-foreground shadow-[0_14px_34px_-14px_rgba(15,23,42,0.28)] select-none dark:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.65)]"
+        className="cad-glass-surface pointer-events-auto absolute z-30 flex items-center gap-2 rounded-md border border-[var(--ui-float-border)] px-2.5 py-2 text-xs text-sidebar-foreground shadow-[var(--ui-shadow-float)] select-none"
         onPointerDown={(event) => event.stopPropagation()}
       >
         <div
@@ -420,7 +422,7 @@ export default function MeasurementPanel({
     <div
       ref={panelRef}
       style={panelStyle}
-      className="cad-glass-surface pointer-events-auto absolute z-30 flex max-h-[min(520px,calc(100%-6rem))] w-[300px] flex-col rounded-md border border-sidebar-border text-xs text-sidebar-foreground shadow-[0_18px_42px_-18px_rgba(15,23,42,0.28),0_2px_6px_-1px_rgba(15,23,42,0.08)] select-none dark:shadow-[0_22px_48px_-14px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.04)]"
+      className="cad-glass-surface pointer-events-auto absolute z-30 flex max-h-[min(520px,calc(100%-16.5rem))] w-[300px] flex-col overflow-hidden rounded-md border border-[var(--ui-float-border)] text-xs text-sidebar-foreground shadow-[var(--ui-shadow-float)] select-none"
       onPointerDown={(event) => event.stopPropagation()}
     >
       {/* 1. 可拖动标题栏 */}
@@ -429,7 +431,7 @@ export default function MeasurementPanel({
         onPointerMove={handleDragMove}
         onPointerUp={handleDragEnd}
         onPointerCancel={handleDragEnd}
-        className={`flex touch-none items-center justify-between border-b border-sidebar-border/70 bg-slate-50/85 px-3.5 py-2.5 dark:bg-white/[0.025] ${
+        className={`flex touch-none items-center justify-between border-b border-sidebar-border/80 bg-[var(--ui-chrome-surface)] px-3.5 py-2.5 ${
           dragging ? "cursor-grabbing" : "cursor-grab"
         }`}
       >
@@ -977,7 +979,7 @@ export default function MeasurementPanel({
       </div>
 
       {/* 4. 底部工具控制栏 */}
-      <div className="flex items-center justify-between gap-2 border-t border-sidebar-border/70 bg-slate-50/85 px-3.5 py-2 text-[11px] dark:bg-white/[0.025]">
+      <div className="flex items-center justify-between gap-2 border-t border-sidebar-border/80 bg-[var(--ui-chrome-surface)] px-3.5 py-2 text-[11px]">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -990,9 +992,9 @@ export default function MeasurementPanel({
             title="显示/隐藏 3D 红绿蓝分量线"
           >
             <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-              <span className="size-1.5 rounded-full bg-rose-500" />
-              <span className="size-1.5 rounded-full bg-emerald-500" />
-              <span className="size-1.5 rounded-full bg-blue-500" />
+              <span className="size-1.5 rounded-full bg-red-600 dark:bg-red-500" />
+              <span className="size-1.5 rounded-full bg-green-600 dark:bg-green-500" />
+              <span className="size-1.5 rounded-full bg-blue-600 dark:bg-blue-500" />
             </span>
             <span>分量线</span>
           </button>

@@ -92,9 +92,13 @@ export default function BoundingBoxOverlay({ overlay }) {
               y={dimension.label.y}
               textAnchor="middle"
               dominantBaseline="central"
-              fontSize={13}
-              fontWeight={500}
+              fontSize={12.5}
+              fontWeight={600}
               fill="currentColor"
+              stroke="var(--cad-scene-backdrop, #ffffff)"
+              strokeWidth={3.5}
+              strokeLinejoin="round"
+              style={{ paintOrder: "stroke" }}
               fontFamily="var(--font-sans)"
             >
               {dimension.label.text}

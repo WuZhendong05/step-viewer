@@ -50,10 +50,10 @@ export default function ViewerLoadingOverlay({
         <div className="absolute inset-0 flex items-center justify-center px-4">
           <div
             role="alert"
-            className="cad-glass-popover pointer-events-auto relative z-10 flex w-[18rem] max-w-[min(90vw,22rem)] flex-col items-center gap-3.5 border border-sidebar-border px-6 py-5 text-popover-foreground shadow-xl shadow-black/10"
+            className="cad-glass-popover pointer-events-auto relative z-10 flex w-[18rem] max-w-[min(90vw,22rem)] flex-col items-center gap-3.5 rounded-md border border-[var(--ui-float-border)] px-6 py-5 text-popover-foreground shadow-[var(--ui-shadow-popover)]"
           >
             <div className="flex items-center gap-2">
-              <span className="flex size-5 shrink-0 items-center justify-center bg-[var(--ui-error-bg)] text-[var(--ui-error-text)]">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-[var(--ui-error-bg)] text-[var(--ui-error-text)]">
                 <AlertCircle className="size-3.5" aria-hidden="true" />
               </span>
               <span className="text-sm font-medium text-foreground">{trimmedError}</span>

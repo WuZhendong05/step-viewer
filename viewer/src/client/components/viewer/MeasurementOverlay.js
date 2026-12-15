@@ -13,9 +13,9 @@ const COLOR_ACTIVE = "#F97316";  // 选中态橙色
 const COLOR_PREVIEW = "#38BDF8";
 const COLOR_SNAP = "#10B981";    // 捕捉/端点球/交线/原点高亮绿
 const AXIS_COLORS = Object.freeze({
-  x: "#EF4444", // 红 dx
-  y: "#22C55E", // 绿 dy
-  z: "#3B82F6"  // 蓝 dz
+  x: "var(--ui-axis-x, #dc2626)", // 红 dx（与世界/摆正坐标系统一工程色）
+  y: "var(--ui-axis-y, #16a34a)", // 绿 dy
+  z: "var(--ui-axis-z, #2563eb)"  // 蓝 dz
 });
 
 function SnapGlyph({ marker, color }) {
@@ -263,7 +263,7 @@ export default function MeasurementOverlay({
                   transform: "translate(-50%, -50%)",
                   color: AXIS_COLORS[seg.axis] || COLOR_DEFAULT
                 }}
-                className="pointer-events-none absolute whitespace-nowrap rounded bg-background/85 px-1 py-0.5 font-mono text-[10px] font-semibold leading-none shadow-xs"
+                className="pointer-events-none absolute whitespace-nowrap rounded-[4px] border border-[var(--ui-float-border)]/70 bg-[var(--ui-glass-surface)]/92 px-1 py-0.5 font-mono text-[10px] font-semibold leading-none shadow-xs"
               >
                 {seg.text}
               </span>
@@ -293,14 +293,14 @@ export default function MeasurementOverlay({
               top: `${item.label.y}px`,
               transform: "translate(-50%, -50%)"
             }}
-            className={`absolute whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11px] font-medium leading-tight shadow-sm transition ${
+            className={`absolute whitespace-nowrap rounded-[5px] px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-tight shadow-sm transition ${
               item.isPreview
-                ? "pointer-events-none border border-sky-400/70 bg-background/85 text-sky-600 dark:text-sky-300"
+                ? "pointer-events-none border border-sky-400/70 bg-[var(--ui-glass-surface)]/92 text-sky-600 dark:text-sky-300"
                 : !clickable
-                  ? "pointer-events-none border border-sky-500/60 bg-background/90 text-foreground"
+                  ? "pointer-events-none border border-sky-500/60 bg-[var(--ui-glass-surface)]/95 text-foreground"
                   : item.active
                     ? "pointer-events-auto cursor-pointer border border-orange-500 bg-orange-500 text-white"
-                    : "pointer-events-auto cursor-pointer border border-sky-500/60 bg-background/90 text-foreground hover:border-orange-500 hover:bg-orange-500/10"
+                    : "pointer-events-auto cursor-pointer border border-sky-500/60 bg-[var(--ui-glass-surface)]/95 text-foreground hover:border-orange-500 hover:bg-orange-500/10"
             }`}
           >
             {item.label.text}
@@ -315,7 +315,7 @@ export default function MeasurementOverlay({
             left: `${overlay.hoverMarker.x + 12}px`,
             top: `${overlay.hoverMarker.y - 14}px`
           }}
-          className="pointer-events-none absolute rounded bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white shadow-sm"
+          className="pointer-events-none absolute rounded-[4px] bg-emerald-600/92 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white shadow-sm"
         >
           {overlay.hoverMarker.badgeText}
         </div>

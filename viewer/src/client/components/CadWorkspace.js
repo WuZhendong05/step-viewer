@@ -8903,7 +8903,7 @@ export default function CadWorkspace({
               </Suspense>
             ) : null}
 
-            <div className="pointer-events-none absolute inset-0 min-w-0 overflow-hidden">
+            <div className="pointer-events-none relative min-w-0 flex-1 overflow-hidden">
               <FloatingToolBar
                 previewMode={previewMode}
                 selectedEntry={selectedEntry}

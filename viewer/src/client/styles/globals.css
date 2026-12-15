@@ -12,10 +12,10 @@
 
 @theme inline {
   --font-sans: "IBM Plex Sans", "Aptos", "Segoe UI", sans-serif;
-  --radius-sm: 0px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
-  --radius-xl: 0px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -50,39 +50,39 @@
 }
 
 :root {
-  /* SMUI spacemolt — light "Snow Storm" (Nord) */
-  --radius: 0rem;
+  /* Modern Precision CAD — Light (Snow Storm + ZWCAD pure-white canvas) */
+  --radius: 0.375rem;
   --background: #eceff4;
-  --foreground: #2f3541;
-  --card: #dbe1eb;
-  --card-foreground: #2f3541;
-  --popover: #dbe1eb;
-  --popover-foreground: #2f3541;
+  --foreground: #262d38;
+  --card: #f8fafc;
+  --card-foreground: #262d38;
+  --popover: #ffffff;
+  --popover-foreground: #262d38;
   --primary: #456387;
   --primary-foreground: #ffffff;
-  --secondary: #cbd3e2;
-  --secondary-foreground: #2f3541;
-  --muted: #cbd3e2;
-  --muted-foreground: #3b4354;
-  --accent: #d4dbe2;
-  --accent-foreground: #456387;
+  --secondary: #e8eef5;
+  --secondary-foreground: #262d38;
+  --muted: #edf1f6;
+  --muted-foreground: #5e6a7c;
+  --accent: #e8eef5;
+  --accent-foreground: #2f4d73;
   --destructive: #b82e39;
   --destructive-foreground: #ffffff;
-  --border: #abb4c4;
-  --input: #abb4c4;
+  --border: #dce2ec;
+  --input: #d2dae6;
   --ring: #456387;
   --chart-1: #4c6d94;
   --chart-2: #476b90;
   --chart-3: #5a7740;
   --chart-4: #986e1b;
   --chart-5: #894d7e;
-  --sidebar: #dbe1eb;
-  --sidebar-foreground: #2f3541;
+  --sidebar: #f8fafc;
+  --sidebar-foreground: #262d38;
   --sidebar-primary: #456387;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #d4dbe2;
-  --sidebar-accent-foreground: #456387;
-  --sidebar-border: #abb4c4;
+  --sidebar-accent: #e8eef5;
+  --sidebar-accent-foreground: #2f4d73;
+  --sidebar-border: #dce2ec;
   --sidebar-ring: #456387;
 
   --ui-app-bg: var(--background);
@@ -120,13 +120,20 @@
   --ui-glass-surface-tint: color-mix(in srgb, var(--cad-scene-backdrop) 60%, var(--sidebar));
   --ui-glass-popover-tint: color-mix(in srgb, var(--cad-scene-backdrop) 45%, var(--popover));
   --ui-glass-control-tint: color-mix(in srgb, var(--cad-scene-backdrop) 55%, var(--background));
-  /* 顶栏 / 侧栏 / 视口内浮动工具栏：**不透明纯白**（用户 2026-09-15 决策，方案 A）。
-   * 原为 mix(tint 42%, transparent)，叠在白背板上合成后 ≈ #F9FAFC；现在直接写死。
-   * 代价：不再跟随 --cad-scene-backdrop（显示设置里的背景色），也不再随主题自动派生
-   * —— 所以 .dark 里必须配一个深色值（漏了会白底浅字）。 */
+  /* 三层表面分层：
+   *   1) 固定壳层（顶栏 / 左侧栏）--ui-chrome-surface: 极淡冷灰白 #f8fafc，与纯白 3D 画布拉开柔和层次
+   *   2) 视口悬浮层（底部工具栏 / 测量面板）--ui-glass-surface: 纯白 #ffffff + 精细边框 + 统一轻阴影
+   *   3) 弹出层（下拉菜单 / Tooltip / 右键菜单 / Toast）--ui-glass-popover: 统一纯白 #ffffff，告别蓝灰半透明打架 */
+  --ui-chrome-surface: #f8fafc;
   --ui-glass-surface: #ffffff;
-  --ui-glass-popover: color-mix(in srgb, var(--ui-glass-popover-tint) 56%, transparent);
+  --ui-glass-popover: #ffffff;
   --ui-glass-control: color-mix(in srgb, var(--ui-glass-control-tint) 34%, transparent);
+  --ui-float-border: #d2dae6;
+  --ui-shadow-float: 0 10px 28px -10px rgb(31 41 55 / 0.18), 0 2px 6px rgb(31 41 55 / 0.06);
+  --ui-shadow-popover: 0 14px 32px -12px rgb(31 41 55 / 0.22), 0 2px 8px rgb(31 41 55 / 0.08);
+  --ui-axis-x: #dc2626;
+  --ui-axis-y: #16a34a;
+  --ui-axis-z: #2563eb;
   --ui-warning-bg: oklch(0.962 0.059 95.617);
   --ui-warning-text: oklch(0.473 0.137 46.201);
   --ui-error-bg: oklch(0.936 0.032 17.717);
@@ -142,10 +149,10 @@
   --ui-loading-overlay: color-mix(in srgb, var(--background) 38%, transparent);
   --ui-loading-overlay-strong: color-mix(in srgb, var(--background) 76%, transparent);
   --ui-loading-border: color-mix(in srgb, var(--ui-border) 72%, white 10%);
-  --ui-viewcube-face-top: #e2e7f0;
-  --ui-viewcube-face: #d2dae7;
-  --ui-viewcube-bevel: #bec8d8;
-  --ui-viewcube-corner: #aab6ca;
+  --ui-viewcube-face-top: #e8ecf2;
+  --ui-viewcube-face: #dae0e9;
+  --ui-viewcube-bevel: #c8d1de;
+  --ui-viewcube-corner: #b7c2d3;
 }
 
 .dark {
@@ -190,10 +197,15 @@
   --ui-success-bg: oklch(0.262 0.051 172.552);
   --ui-success-text: oklch(0.871 0.15 154.449);
 
-  /* popover / control 的 glass tint 仍继承 :root 的 scene-backdrop mix，上面换过的
-   * Nord token 负责深色风味。但 surface 已在 :root 写成固定 #ffffff、不会自动派生 ——
-   * 必须在这里显式配套，否则深色下顶栏/侧栏会白底浅字（不可读）。 */
+  --ui-chrome-surface: #1d2229;
   --ui-glass-surface: #21262e;
+  --ui-glass-popover: #242a33;
+  --ui-float-border: #3b4554;
+  --ui-shadow-float: 0 14px 32px -10px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.35);
+  --ui-shadow-popover: 0 18px 36px -10px rgb(0 0 0 / 0.65), 0 2px 8px rgb(0 0 0 / 0.4);
+  --ui-axis-x: #ef4444;
+  --ui-axis-y: #22c55e;
+  --ui-axis-z: #3b82f6;
   --ui-loading-overlay: rgb(26 30 35 / 40%);
   --ui-loading-overlay-strong: rgb(26 30 35 / 78%);
   --ui-viewcube-face-top: #38424f;
@@ -227,23 +239,27 @@
   }
 
   .cad-glass-surface,
-  .cad-glass-popover,
   .cad-glass-control {
     -webkit-backdrop-filter: blur(var(--ui-glass-blur)) saturate(var(--ui-glass-saturation));
     backdrop-filter: blur(var(--ui-glass-blur)) saturate(var(--ui-glass-saturation));
   }
 
+  .cad-chrome-surface {
+    background-color: var(--ui-chrome-surface) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
   .cad-glass-surface {
     background-color: var(--ui-glass-surface) !important;
-    /* surface 现在是不透明色，背后没有可透出的内容 —— 关掉这两个大面积（顶栏 1440×44、
-     * 侧栏 365×856）的 backdrop-filter，省掉无意义的模糊运算。视觉零差异。
-     * popover / control 仍是半透明，共用规则里的 blur 保留。 */
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 
   .cad-glass-popover {
     background-color: var(--ui-glass-popover) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .cad-glass-control {

@@ -29,8 +29,8 @@ import { buildParameterControlsTab } from "./ParameterControlsSection";
 import { buildStepReferenceTab } from "./StepReferenceSection";
 const treeChevronButtonClasses = "grid h-5 w-5 shrink-0 place-items-center rounded-sm px-0 text-current/60 hover:bg-sidebar-accent/45 hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent/45";
 const treeRowActionButtonClasses = "h-5 w-5 rounded-sm px-0 text-current/60 shadow-none hover:bg-sidebar-accent/45 hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent/45 focus-visible:text-sidebar-accent-foreground";
-const treeRowContentClasses = "h-8 min-w-0 text-[15px] font-normal";
-const treeGroupLabelClasses = "px-2 pb-1 pt-2 text-[13px] font-medium text-sidebar-foreground/45";
+const treeRowContentClasses = "h-8 min-w-0 text-[14px] font-normal";
+const treeGroupLabelClasses = "px-2 pb-1 pt-2 text-[12.5px] font-medium text-sidebar-foreground/55";
 const treeGlyphIconClasses = "size-3.5 shrink-0 text-current/60";
 const treeMateIconSlotClasses = "grid h-5 w-5 shrink-0 place-items-center text-current/60";
 // One indent level equals the expand-chevron's footprint (w-5 button + gap-1.5),
@@ -183,14 +183,83 @@ function capitalizeTreeLabel(value) {
   return text ? `${text.slice(0, 1).toUpperCase()}${text.slice(1)}` : "";
 }
 
+const TOPOLOGY_TYPE_ZH = Object.freeze({
+  face: "面",
+  edge: "边",
+  shape: "实体",
+  solid: "实体",
+  shell: "壳体",
+  vertex: "顶点",
+  occurrence: "组件"
+});
+
+const TOPOLOGY_PREFIX_PATTERN = /^(Faces|Edges|Solids|Shells|Vertices|Face|Edge|Shape|Solid|Shell|Vertex|Topology)(\s+(.+))?$/i;
+const TOPOLOGY_PREFIX_ZH = Object.freeze({
+  faces: "面",
+  edges: "边",
+  solids: "实体",
+  shells: "壳体",
+  vertices: "顶点",
+  face: "面",
+  edge: "边",
+  shape: "实体",
+  solid: "实体",
+  shell: "壳体",
+  vertex: "顶点",
+  topology: "几何"
+});
+
+function localizeStepTreeLabel(label) {
+  const text = String(label || "").trim();
+  if (!text) {
+    return "";
+  }
+  const match = text.match(TOPOLOGY_PREFIX_PATTERN);
+  if (!match) {
+    return text;
+  }
+  const zhPrefix = TOPOLOGY_PREFIX_ZH[match[1].toLowerCase()];
+  if (!zhPrefix) {
+    return text;
+  }
+  return match[3] ? `${zhPrefix} ${match[3]}` : zhPrefix;
+}
+
+const DETAIL_TERM_REPLACEMENTS = [
+  [/\bplane\b/gi, "平面"],
+  [/\bcylinder\b/gi, "圆柱面"],
+  [/\bcone\b/gi, "圆锥面"],
+  [/\bsphere\b/gi, "球面"],
+  [/\btorus\b/gi, "圆环面"],
+  [/\b(?:bspline|nurbs|spline)\b/gi, "自由曲面"],
+  [/\bcircle\b/gi, "圆"],
+  [/\bellipse\b/gi, "椭圆"],
+  [/\bline\b/gi, "直线"],
+  [/\bsolid\b/gi, "实体"],
+  [/\bshell\b/gi, "壳体"],
+  [/\barea\s*=\s*/gi, "面积 "],
+  [/\blength\s*=\s*/gi, "长度 "],
+  [/\bvolume\s*=\s*/gi, "体积 "]
+];
+
+function localizeStepTreeDetail(detail) {
+  let text = String(detail || "").trim();
+  if (!text) {
+    return "";
+  }
+  for (const [pattern, replacement] of DETAIL_TERM_REPLACEMENTS) {
+    text = text.replace(pattern, replacement);
+  }
+  return text;
+}
+
 function stepTreeRowAriaLabel(row, topologyType, detail = "") {
-  const label = String(row?.label || row?.node?.displayName || "").trim();
+  const label = localizeStepTreeLabel(row?.label || row?.node?.displayName);
   const normalizedTopologyType = String(topologyType || "").trim();
-  const normalizedDetail = String(detail || "").trim();
+  const normalizedDetail = localizeStepTreeDetail(detail);
   if (normalizedTopologyType) {
-    const prefix = capitalizeTreeLabel(normalizedTopologyType);
-    const normalizedLabel = label.toLowerCase();
-    const shouldPrefix = prefix && !normalizedLabel.startsWith(normalizedTopologyType.toLowerCase());
+    const prefix = TOPOLOGY_TYPE_ZH[normalizedTopologyType.toLowerCase()] || capitalizeTreeLabel(normalizedTopologyType);
+    const shouldPrefix = prefix && !label.startsWith(prefix);
     return [shouldPrefix ? prefix : "", label, normalizedDetail].filter(Boolean).join(" ");
   }
   const nodeType = String(row?.nodeType || row?.node?.nodeType || "").trim();
@@ -200,7 +269,7 @@ function stepTreeRowAriaLabel(row, topologyType, detail = "") {
 
 function formatTreeTooltipLine(label, value) {
   const normalizedValue = String(value || "").trim();
-  return normalizedValue ? `${label}: ${normalizedValue}` : "";
+  return normalizedValue ? `${label}：${normalizedValue}` : "";
 }
 
 function formatRefForTooltip(value) {
@@ -214,28 +283,28 @@ function stepTreeRowTooltip(row, {
   detail = "",
   disabledReason = "",
 } = {}) {
-  const label = String(row?.label || row?.node?.displayName || "").trim();
+  const label = localizeStepTreeLabel(row?.label || row?.node?.displayName);
   const nodeType = String(row?.nodeType || row?.node?.nodeType || "").trim();
   const type = topologyType
-    ? capitalizeTreeLabel(topologyType)
+    ? (TOPOLOGY_TYPE_ZH[topologyType.toLowerCase()] || capitalizeTreeLabel(topologyType))
     : nodeType === "assembly" ? "装配体" : "组件";
   const selector = topologyType
     ? String(row?.node?.displaySelector || row?.displaySelector || topologyReferenceId || "").trim()
     : String(row?.node?.occurrenceId || row?.node?.id || row?.id || "").trim();
   return [
-    formatTreeTooltipLine(type || "Item", label),
-    formatTreeTooltipLine("Ref", formatRefForTooltip(selector)),
-    formatTreeTooltipLine("Info", detail),
-    formatTreeTooltipLine("Status", disabledReason),
+    formatTreeTooltipLine(type || "对象", label),
+    formatTreeTooltipLine("编号", formatRefForTooltip(selector)),
+    formatTreeTooltipLine("信息", localizeStepTreeDetail(detail)),
+    formatTreeTooltipLine("状态", disabledReason),
   ].filter(Boolean).join("\n");
 }
 
 function mateRowTooltip(mate, disabledReason = "") {
   return [
-    formatTreeTooltipLine("Mate", mate?.label),
-    formatTreeTooltipLine("Ref", formatRefForTooltip(mate?.id)),
-    formatTreeTooltipLine("Info", mate?.detail),
-    formatTreeTooltipLine("Status", disabledReason),
+    formatTreeTooltipLine("配合", mate?.label),
+    formatTreeTooltipLine("编号", formatRefForTooltip(mate?.id)),
+    formatTreeTooltipLine("信息", mate?.detail),
+    formatTreeTooltipLine("状态", disabledReason),
   ].filter(Boolean).join("\n");
 }
 
@@ -627,24 +696,19 @@ export default function StepFileSheet({
               ) : (
                 <span className="w-2 shrink-0" />
               )}
-              {/* 特征编号：灰底圆角小框，仅包围编号文本，与后面的参数做视觉分组。
-                  用 bg-accent token（与分支计数徽章同族），深浅主题自动跟随。 */}
-              <span className="shrink-0 rounded-[4px] bg-accent px-1.5 py-0.5 font-mono text-[14px] leading-none tabular-nums text-muted-foreground">
+              <span className="shrink-0 rounded-sm bg-accent px-1.5 py-0.5 font-mono text-[12px] leading-none tabular-nums text-muted-foreground">
                 {node.label}
               </span>
-              <span className="shrink-0 text-[15px] font-medium">{feature.typeLabel}</span>
+              <span className="shrink-0 text-[14px] font-medium">{feature.typeLabel}</span>
               {feature.directionLabel || feature.faceCount ? (
-                <span className="ml-auto flex shrink-0 items-center gap-2 text-[14px]">
-                  {/* 方向与面数：与左端编号同款灰底 chip（bg-accent + 4px 圆角 + 6×2 内边距）
-                      —— 三者视觉同族、只做分组不带语义。编号用等宽字，这两项用常规字，
-                      保持"标识 vs 属性"的区分。 */}
+                <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[12px]">
                   {feature.directionLabel ? (
-                    <span className="shrink-0 rounded-[4px] bg-accent px-1.5 py-0.5 leading-none text-muted-foreground">
+                    <span className="shrink-0 rounded-sm bg-accent px-1.5 py-0.5 leading-none text-muted-foreground">
                       {feature.directionLabel}
                     </span>
                   ) : null}
                   {feature.faceCount ? (
-                    <span className="shrink-0 rounded-[4px] bg-accent px-1.5 py-0.5 leading-none tabular-nums text-muted-foreground">
+                    <span className="shrink-0 rounded-sm bg-accent px-1.5 py-0.5 leading-none tabular-nums text-muted-foreground">
                       {feature.faceCount} 面
                     </span>
                   ) : null}
@@ -652,17 +716,15 @@ export default function StepFileSheet({
               ) : null}
             </span>
             <span
-              className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[14px]"
-              // 74 = dot 8 + 间距 8 + 编号框 50.5（38.5 文本 + 左右 6px 内边距）+ 间距 8，
-              // 让参数与主行的类型名对齐（编号加底框后 +12px，实测校准）
-              style={{ paddingLeft: 74 }}
+              className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[13px]"
+              style={{ paddingLeft: 66 }}
             >
               {feature.blocks.map((field) => (
                 <span key={field.id} className="shrink-0 whitespace-nowrap">
                   {field.label ? <span className="text-muted-foreground">{field.label}</span> : null}
                   <span className="font-mono tabular-nums">{field.value}</span>
                   {field.unit && field.unit !== "mm" ? (
-                    <span className="ml-0.5 text-[13px] text-muted-foreground">{field.unit}</span>
+                    <span className="ml-0.5 text-[12px] text-muted-foreground">{field.unit}</span>
                   ) : null}
                 </span>
               ))}
@@ -685,28 +747,26 @@ export default function StepFileSheet({
             onDoubleClick={handleDoubleClick}
             disabled={!actionable}
             className={cn(
-              "group flex w-full min-w-0 items-center rounded-md py-1 pr-2 text-left text-[15px] disabled:cursor-default",
+              "group flex w-full min-w-0 items-center rounded-md py-1 pr-2 text-left text-[14px] disabled:cursor-default",
               selected && "font-medium"
             )}
             style={{ paddingLeft: padLeft }}
           >
             <span
               className={cn(
-                // ⚠ 本项目设计系统 --radius: 0（全零圆角），rounded-md 会解析成 0px ——
-                // 必须用 arbitrary 值显式写 6px（编号框的 rounded-[4px] 同理）
-                "inline-flex max-w-full items-center gap-1.5 rounded-[6px] px-2 py-1",
+                "inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1",
                 "bg-[#FFECE8] text-[#BE5557]",
                 "group-hover:bg-[#FFD9D2]",
                 "dark:bg-[#3A2426] dark:text-[#F2A9A5] dark:group-hover:bg-[#452D2F]"
               )}
             >
-              <TriangleAlert className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <TriangleAlert className="size-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
               <span className="min-w-0 truncate font-medium">{node.label}</span>
               {Array.isArray(node.badges) && node.badges[0] ? (
-                <span className="shrink-0 font-mono text-[14px] tabular-nums">{node.badges[0]}</span>
+                <span className="shrink-0 font-mono text-[12.5px] tabular-nums">{node.badges[0]}</span>
               ) : null}
               {Array.isArray(node.badges) && node.badges[1] ? (
-                <span className="shrink-0 text-[13px] opacity-70">{node.badges[1]}</span>
+                <span className="shrink-0 text-[12px] opacity-70">{node.badges[1]}</span>
               ) : null}
             </span>
           </button>
@@ -722,7 +782,7 @@ export default function StepFileSheet({
             type="button"
             title={node.sub || undefined}
             disabled
-            className="flex w-full min-w-0 items-center gap-2 rounded-md py-1 pr-2 text-left text-[15px] text-sidebar-foreground disabled:cursor-default"
+            className="flex w-full min-w-0 items-center gap-2 rounded-md py-1 pr-2 text-left text-[14px] text-sidebar-foreground disabled:cursor-default"
             style={{ paddingLeft: padLeft }}
           >
             {node.dot ? (
@@ -732,8 +792,8 @@ export default function StepFileSheet({
             )}
             <span className="min-w-0 flex-1 truncate">{node.label}</span>
             <span className="ml-auto flex shrink-0 items-baseline gap-1.5">
-              <span className="font-mono text-[14px] tabular-nums">{node.metric.value}</span>
-              <span className="w-7 text-left text-[13px] text-muted-foreground">{node.metric.unit}</span>
+              <span className="font-mono text-[13px] tabular-nums">{node.metric.value}</span>
+              <span className="w-7 text-left text-[12px] text-muted-foreground">{node.metric.unit}</span>
             </span>
           </button>
         );
@@ -747,7 +807,7 @@ export default function StepFileSheet({
           onDoubleClick={handleDoubleClick}
           disabled={!actionable}
           className={cn(
-            "flex w-full min-w-0 items-center gap-2 rounded-md py-1 pr-2 text-left text-[15px] text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:cursor-default disabled:opacity-80",
+            "flex w-full min-w-0 items-center gap-2 rounded-md py-1 pr-2 text-left text-[14px] text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:cursor-default disabled:opacity-80",
             selected && "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
           )}
           style={{ paddingLeft: padLeft }}
@@ -762,7 +822,7 @@ export default function StepFileSheet({
             <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1.5">
               {node.badges.map((badge, badgeIndex) => (
                 <span key={badgeIndex} className={cn(
-                  "shrink-0 rounded-sm px-1 py-0.5 text-[15px]",
+                  "shrink-0 rounded-sm px-1.5 py-0.5 text-[12px] leading-none",
                   badgeIndex === 0 ? "bg-accent font-medium text-accent-foreground" : "bg-muted text-muted-foreground"
                 )}>{badge}</span>
               ))}
@@ -772,11 +832,11 @@ export default function StepFileSheet({
               {node.sub ? (
                 <span className={cn(
                   "truncate font-mono text-muted-foreground",
-                  actionable ? "max-w-[13rem] rounded-sm bg-muted px-1 py-0.5 text-[15px]" : "shrink-0 text-[15.5px]"
+                  actionable ? "max-w-[13rem] rounded-sm bg-muted px-1.5 py-0.5 text-[12px] leading-none" : "shrink-0 text-[13px]"
                 )}>{node.sub}</span>
               ) : null}
               {actionable ? (
-                <span className="shrink-0 rounded-sm bg-muted px-1 py-0.5 text-[15px] text-muted-foreground">
+                <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[12px] leading-none text-muted-foreground">
                   {node.faceIds.length} 面
                 </span>
               ) : null}
@@ -804,12 +864,12 @@ export default function StepFileSheet({
           title={segmentShapeTitle}
           aria-expanded={open}
           className={cn(
-            "flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[16px] font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+            "flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[14px] font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
             segmentActive && "bg-sidebar-accent text-sidebar-accent-foreground"
           )}
           style={{ paddingLeft: padLeft }}
         >
-          <span className="inline-block w-3 shrink-0 text-[14px] leading-none">
+          <span className="inline-block w-3 shrink-0 text-[12px] leading-none">
             {open ? "▾" : "▸"}
           </span>
           {node.dot ? (
@@ -819,9 +879,7 @@ export default function StepFileSheet({
           )}
           <span className="min-w-0 flex-1 truncate font-semibold">{node.label}</span>
           {node.sub ? (
-            // 分支 badge（根节点的零件类型「方件」/「DFM 信息」的「N 条」）与编号、方向、面数同款 chip。
-            // 注意 rounded-sm 在本项目等于 0px（--radius: 0），要圆角必须写 arbitrary 值。
-            <span className="shrink-0 rounded-[4px] bg-accent px-1.5 py-0.5 text-[14px] font-medium text-accent-foreground">
+            <span className="shrink-0 rounded-sm bg-accent px-1.5 py-0.5 text-[12px] font-medium leading-none text-accent-foreground">
               {node.sub}
             </span>
           ) : null}
@@ -1106,9 +1164,9 @@ export default function StepFileSheet({
                   const rowDisabledReason = treeSelectionTitle ||
                     (!selectable
                       ? topologyWholeOfFocusedPart
-                        ? "Select a face or edge of this isolated component"
+                        ? "请选择当前隔离组件的面或边"
                         : !topologyRow
-                          ? isolateActive ? "Exit isolate to select this node" : "Select a parent assembly to inspect this node"
+                          ? isolateActive ? "退出隔离后可选择此节点" : "请先选择父级装配体以查看此节点"
                           : ""
                       : "");
                   const rowHasEnabledActionButton = !topologyRow &&
@@ -1339,13 +1397,13 @@ export default function StepFileSheet({
                                 >
                                   <StepTreeRowGlyph row={row} />
                                   <span className="min-w-0 flex-1 overflow-hidden">
-                                    <span className="flex min-w-0 items-baseline gap-1.5 overflow-hidden text-[15px] font-medium leading-4">
+                                    <span className="flex min-w-0 items-baseline gap-1.5 overflow-hidden text-[14px] font-medium leading-5">
                                       <span className="min-w-0 truncate">
-                                        {row.label}
+                                        {localizeStepTreeLabel(row.label)}
                                       </span>
                                       {inlineRowDetail ? (
-                                        <span className="min-w-0 truncate text-[13px] font-normal text-current/50">
-                                          {inlineRowDetail}
+                                        <span className="min-w-0 truncate text-[12.5px] font-normal text-current/55">
+                                          {localizeStepTreeDetail(inlineRowDetail)}
                                         </span>
                                       ) : null}
                                     </span>
@@ -1508,7 +1566,7 @@ export default function StepFileSheet({
                             aria-disabled={mateSelectionDisabled}
                             tabIndex={mateSelectionDisabled ? -1 : 0}
                             className={cn(
-                              "flex h-8 min-w-0 max-w-full items-center gap-2 rounded-md px-2 text-[15px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                              "flex h-8 min-w-0 max-w-full items-center gap-2 rounded-md px-2 text-[14px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                               mateSelectionDisabled
                                 ? "cursor-default text-sidebar-foreground/55"
                                 : "cursor-pointer text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground",

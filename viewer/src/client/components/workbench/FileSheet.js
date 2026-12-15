@@ -841,7 +841,7 @@ export default function FileSheet({
         <SheetContent
           side={isLeft ? "left" : "right"}
           showCloseButton={false}
-          className="cad-glass-surface gap-0 p-0 text-sidebar-foreground"
+          className="cad-chrome-surface gap-0 p-0 text-sidebar-foreground"
           style={sheetStyle}
           aria-label={title}
         >
@@ -862,7 +862,7 @@ export default function FileSheet({
   return (
     <aside
       className={cn(
-        "cad-glass-surface pointer-events-auto z-30 flex h-full max-w-[calc(100vw_-_0.75rem)] flex-col text-sidebar-foreground",
+        "cad-chrome-surface pointer-events-auto z-30 flex h-full max-w-[calc(100vw_-_0.75rem)] flex-col text-sidebar-foreground",
         isLeft ? "border-r border-sidebar-border" : "border-l border-sidebar-border",
         isLeft
           ? (isDesktop

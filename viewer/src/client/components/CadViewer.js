@@ -6066,7 +6066,7 @@ const CadViewer = forwardRef(function CadViewer({
         onSelectMeasurement={onSelectMeasurement}
       />
       {error ? (
-        <p role="alert" className="cad-glass-popover pointer-events-none absolute left-4 top-24 z-20 rounded-[10px] border border-[var(--ui-error-bg)] px-4 py-3 text-sm text-[var(--ui-error-text)] shadow-[var(--ui-shadow-soft)] sm:top-20">
+        <p role="alert" className="cad-glass-popover pointer-events-none absolute left-4 top-24 z-20 rounded-md border border-[var(--ui-error-bg)] px-4 py-3 text-sm text-[var(--ui-error-text)] shadow-[var(--ui-shadow-popover)] sm:top-20">
           {error}
         </p>
       ) : null}
