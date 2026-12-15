@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Check,
   Crosshair,
-  Focus,
+  Ellipsis,
   Hand,
   MousePointer2,
   Orbit,
   Pause,
   Play,
   PenTool,
+  RotateCcw,
   Ruler,
   X
 } from "lucide-react";
@@ -17,18 +19,29 @@ import {
   viewportContentKind,
   VIEWPORT_CONTENT
 } from "cadjs/lib/renderCapabilities";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/ui/utils";
 import { TooltipProvider } from "../ui/tooltip";
 import DrawingToolbar from "./DrawingToolbar";
-import { ToolbarButton } from "./ToolbarButton";
-import { ZoomControl } from "../viewer/ZoomControl";
-import { CAD_WORKSPACE_TOOLBAR_DESKTOP_WIDTH_CLASS } from "./ToolbarShell";
+import {
+  DockButton,
+  DockDropdownTrigger,
+  DOCK_POPOVER_CLASS,
+  DOCK_SURFACE_CLASS
+} from "./ToolbarButton";
+import { CompactZoomRow } from "../viewer/ZoomControl";
 import { DisplayModeDropdown } from "../viewer/DisplayModeDropdown";
 import { ViewDirectionDropdown } from "../viewer/ViewDirectionDropdown";
 import { BoundingBoxIcon, PartAlignmentIcon } from "../viewer/CadToolbarIcons";
 
-const FLOATING_TOOL_BAR_SURFACE_CLASS =
-  "cad-glass-surface border border-sidebar-border text-sidebar-foreground shadow-sm";
 const PREVIEW_TOOLBAR_HIDE_DELAY_MS = 2500;
+const DOCK_SEPARATOR_CLASS = "mx-1 h-[30px] w-px shrink-0 bg-sidebar-foreground/12";
 
 // In orbit/preview mode the toolbar stays available but auto-hides: it appears
 // on any cursor activity and fades out after a short idle delay (and never
@@ -95,9 +108,6 @@ function usePreviewToolbarVisibility(previewMode) {
     onToolbarLeave
   };
 }
-const FLOATING_TOOL_BAR_BUTTON_CLASSES =
-  "grid size-8 shrink-0 place-items-center rounded-sm text-sidebar-foreground/70 shadow-none transition hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground";
-
 function DesktopFloatingToolBar({
   renderFormat,
   floatingCadToolbarPosition,
@@ -158,20 +168,18 @@ function DesktopFloatingToolBar({
   onExportModelFile,
   fileAccessBusyKey = ""
 }) {
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
   // What this format can do, from the one capability table — never re-derived from
   // its identity, so a new format inherits the toolbar by declaring a row.
   const capabilities = renderCapabilities(renderFormat);
-  // "Is there anything on screen?" — asked once, for every format. An implicit
-  // raymarches its own GLSL and never loads mesh data, so asking only about
-  // selectedMeshData left its screenshot and orbit buttons permanently disabled
-  // even though both underlying paths work.
   const viewportContent = viewportContentKind(renderFormat) === VIEWPORT_CONTENT.IMPLICIT
     ? selectedImplicitModel
     : selectedMeshData;
-  const showToolCluster = supportsTool(renderFormat, "select") ||
-    supportsTool(renderFormat, "pan") ||
-    supportsTool(renderFormat, "draw") ||
-    supportsTool(renderFormat, "measure");
+  const supportsSelect = supportsTool(renderFormat, "select");
+  const supportsPan = supportsTool(renderFormat, "pan");
+  const supportsDraw = supportsTool(renderFormat, "draw");
+  const supportsMeasure = supportsTool(renderFormat, "measure");
   const captureDisabled = viewerLoading || !viewportContent;
   const selectDisabled = viewerLoading ||
     !viewportContent ||
@@ -179,250 +187,73 @@ function DesktopFloatingToolBar({
     referenceSelectionUnavailable ||
     referenceSelectionDeferred;
   const posePickerDisabled = viewerLoading || !viewportContent || !urdfPosePickerAvailable;
-  const selectLabel = referenceSelectionPending ? "正在准备选择" : "选择";
-  // Any format with animation clips gets transport controls, whichever store backs them.
+  const selectTooltip = referenceSelectionPending
+    ? "正在准备面与特征选择"
+    : "点选面与加工特征";
   const showAnimationPlay = capabilities.animations && animationAvailable;
   const animationPlayDisabled = viewerLoading || !viewportContent || animationDisabled;
   const animationLabel = animationPlaying ? "暂停" : "播放";
+  const showPrimaryInteractionGroup =
+    supportsSelect || supportsMeasure || showAnimationPlay || capabilities.posePicker;
+  const inMoreMode = panToolActive || drawToolActive;
 
-  // Buttons shared between the full toolbar and the reduced orbit-mode toolbar.
   const animationButton = showAnimationPlay ? (
-    <ToolbarButton
+    <DockButton
       label={animationLabel}
+      tooltip={animationPlaying ? "暂停模型动画" : "播放模型动画"}
       active={animationPlaying}
       onClick={handleAnimationPlayToggle}
       disabled={animationPlayDisabled}
       aria-pressed={animationPlaying}
     >
       {animationPlaying ? (
-        <Pause className="size-4" strokeWidth={2} aria-hidden="true" />
+        <Pause className="size-[17px]" strokeWidth={2} aria-hidden="true" />
       ) : (
-        <Play className="size-4" strokeWidth={2} aria-hidden="true" />
+        <Play className="size-[17px]" strokeWidth={2} aria-hidden="true" />
       )}
-    </ToolbarButton>
+    </DockButton>
   ) : null;
 
-  // 「复制截图」已按需求隐藏（用户 2026-09-15）。原实现：
-  //   <ToolbarButton label="复制截图" onClick={() => void handleScreenshotCopy()}
-  //     disabled={captureDisabled}><Focus className="size-4" strokeWidth={2} /></ToolbarButton>
-  // 留成 null 而不是删掉引用点：它在普通模式与轨道模式各被引用一次，渲染 null 自然消失，
-  // 恢复时把这一行换回原 JSX 即可。相关的 handleScreenshotCopy / captureDisabled /
-  // Focus 导入都原样保留（未删，方便随时恢复）。
-  const screenshotButton = null;
-
-  // A drawing's own toolbar, in its own pill to the LEFT of the shared one: 2D and 3D are a
-  // property of the drawing being viewed, not a tool that acts on it, so grouping them with
-  // select/pan/draw would read as a fourth mode of the same kind.
+  // A drawing's own 2D/3D switcher sits in a matching pill to the left of the main dock.
   const drawingViewToolbar = drawingViewToggle ? (
     <div
-      className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex h-10 w-fit items-center gap-1 rounded-md p-1 ${FLOATING_TOOL_BAR_SURFACE_CLASS}`}
+      className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit items-center gap-[3px] px-1.5 py-[5px] ${DOCK_SURFACE_CLASS}`}
       onPointerEnter={onToolbarEnter}
       onPointerLeave={onToolbarLeave}
     >
-      {/* `active`, not `isActive`: ToolbarButton switches variant on `active`, and an unknown
-          prop is silently dropped -- which is why neither button looked selected. */}
-      <ToolbarButton
-        label="俯视 2D 视图"
+      <DockButton
+        label="2D 视图"
+        tooltip="切换为俯视 2D 视图"
         active={drawingViewMode === "2d"}
         onClick={() => onDrawingViewModeChange?.("2d")}
       >
-        <span className="text-lg font-medium leading-none">2D</span>
-      </ToolbarButton>
-      <ToolbarButton
+        <span className="text-sm font-semibold leading-none">2D</span>
+      </DockButton>
+      <DockButton
         label="3D 视图"
+        tooltip="切换为立体 3D 视图"
         active={drawingViewMode !== "2d"}
         onClick={() => onDrawingViewModeChange?.("3d")}
       >
-        <span className="text-lg font-medium leading-none">3D</span>
-      </ToolbarButton>
+        <span className="text-sm font-semibold leading-none">3D</span>
+      </DockButton>
     </div>
   ) : null;
 
-  const zoomToolbar = zoomControlsVisible ? (
-    <div
-      className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex h-10 w-fit items-center gap-1 rounded-md p-1 ${FLOATING_TOOL_BAR_SURFACE_CLASS}`}
-      onPointerEnter={onToolbarEnter}
-      onPointerLeave={onToolbarLeave}
-    >
-      <ZoomControl
-        zoomPercent={zoomPercent}
-        onZoomPercentChange={onZoomPercentChange}
-        onZoomReset={onZoomReset}
-      />
-    </div>
-  ) : null;
+  const alignmentTooltip = !alignmentAvailable
+    ? "当前零件无主加工方向，无需摆正"
+    : alignmentEnabled
+      ? "点击恢复到原始世界坐标系"
+      : "按主加工方向摆正零件（朝上）";
 
   return (
     <div
-      className={`absolute z-20 flex flex-col items-center gap-1 transition-opacity duration-300 ${toolbarHidden ? "opacity-0" : "opacity-100"}`}
+      className={`absolute z-20 flex max-w-[calc(100%-24px)] flex-col items-center gap-2 transition-opacity duration-300 ${toolbarHidden ? "opacity-0" : "opacity-100"}`}
       style={floatingCadToolbarPosition}
     >
-      <TooltipProvider delayDuration={250}>
-        <div className="flex w-fit items-center gap-1 self-center">
-        {zoomToolbar}
-        {drawingViewToolbar}
-        <div
-          className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex h-10 w-fit items-center gap-1 self-center rounded-md p-1 ${FLOATING_TOOL_BAR_SURFACE_CLASS}`}
-          onPointerEnter={onToolbarEnter}
-          onPointerLeave={onToolbarLeave}
-        >
-          {previewMode ? (
-            // Orbit mode: only tools that make sense while orbiting, plus an
-            // explicit exit (X). No select/draw/pose/orbit/export here.
-            <>
-              {animationButton}
-              {screenshotButton}
-              <ToolbarButton label="退出轨道" onClick={handleExitPreviewMode}>
-                <X className="size-4" strokeWidth={2} aria-hidden="true" />
-              </ToolbarButton>
-            </>
-          ) : (
-            <>
-              {/* Select/Pan/Draw. Pan and Draw are camera and 2D-overlay tools that
-                  work against any viewport; Select is only meaningful where there is
-                  something to pick. Each button asks the capability table, so enabling
-                  one for a new format is a data change. */}
-              {showToolCluster ? (
-                <>
-                  <ToolbarButton
-                    label={selectLabel}
-                    active={referenceSelectionDeferred ? false : selectionToolActive}
-                    onClick={() => handleSelectTabToolMode("references")}
-                    disabled={selectDisabled}
-                    aria-pressed={referenceSelectionDeferred ? false : selectionToolActive}
-                  >
-                    <MousePointer2 className="size-4" strokeWidth={2} aria-hidden="true" />
-                  </ToolbarButton>
-
-                  <ToolbarButton
-                    label="平移"
-                    active={panToolActive}
-                    onClick={() => handleSelectTabToolMode("pan")}
-                    disabled={viewerLoading || !viewportContent}
-                    aria-pressed={panToolActive}
-                  >
-                    <Hand className="size-4" strokeWidth={2} aria-hidden="true" />
-                  </ToolbarButton>
-
-                  <ToolbarButton
-                    label="绘制"
-                    active={drawToolActive}
-                    onClick={() => handleSelectTabToolMode("draw")}
-                    disabled={viewerLoading || !viewportContent}
-                    aria-pressed={drawToolActive}
-                  >
-                    <PenTool className="size-4" strokeWidth={2} aria-hidden="true" />
-                  </ToolbarButton>
-
-                  {supportsTool(renderFormat, "measure") ? (
-                    <ToolbarButton
-                      label={measureToolActive ? "退出测量 (M)" : "测量 (M)"}
-                      active={measureToolActive}
-                      onClick={() => handleSelectTabToolMode(measureToolActive ? "references" : "measure")}
-                      disabled={viewerLoading || !viewportContent}
-                      aria-pressed={measureToolActive}
-                    >
-                      <span className="relative inline-flex items-center justify-center">
-                        <Ruler className="size-4" strokeWidth={2} aria-hidden="true" />
-                        {measurementCount > 0 ? (
-                          <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-500 px-0.5 text-[9px] font-semibold leading-none text-white">
-                            {measurementCount}
-                          </span>
-                        ) : null}
-                      </span>
-                    </ToolbarButton>
-                  ) : null}
-
-                  {animationButton}
-                </>
-              ) : null}
-
-              {capabilities.posePicker ? (
-                <ToolbarButton
-                  label="选择位姿"
-                  active={urdfPosePickerActive}
-                  onClick={handleToggleUrdfPosePicker}
-                  disabled={posePickerDisabled}
-                  aria-pressed={urdfPosePickerActive}
-                >
-                  <Crosshair className="size-4" strokeWidth={2} aria-hidden="true" />
-                </ToolbarButton>
-              ) : null}
-
-              <ToolbarButton
-                label="轨道"
-                onClick={handleEnterPreviewMode}
-                disabled={captureDisabled}
-              >
-                <Orbit className="size-4" strokeWidth={2} aria-hidden="true" />
-              </ToolbarButton>
-
-              {screenshotButton}
-
-              {capabilities.displayModes && displayMode ? (
-                <DisplayModeDropdown
-                  value={displayMode}
-                  onValueChange={onDisplayModeChange}
-                  triggerClassName={FLOATING_TOOL_BAR_BUTTON_CLASSES}
-                  contentAlign="end"
-                  contentSide="bottom"
-                  contentSideOffset={6}
-                />
-              ) : null}
-
-              <ViewDirectionDropdown
-                onSelectView={onSelectViewDirection}
-                disabled={captureDisabled}
-                triggerClassName={FLOATING_TOOL_BAR_BUTTON_CLASSES}
-                contentAlign="end"
-                contentSide="bottom"
-                contentSideOffset={6}
-              />
-
-              {/* 摆正 / 复位：把零件按其主加工面法向（primeDirection）摆正，
-                  主加工方向朝 +Z、辅加工方向朝 +X。无方向字段（如圆类）时禁用。 */}
-              <ToolbarButton
-                label={alignmentEnabled ? "复位到世界坐标系" : "摆正零件（主加工方向朝上）"}
-                active={alignmentEnabled}
-                disabled={!alignmentAvailable}
-                aria-pressed={alignmentEnabled}
-                onClick={() => onToggleAlignment?.(!alignmentEnabled)}
-              >
-                <PartAlignmentIcon className="size-4" strokeWidth={2} />
-              </ToolbarButton>
-
-              {/* 外包围盒 + 尺寸标注：画轴对齐包围盒并标注长/宽/高。
-                  纯几何量，圆类零件、装配体一样适用，所以不设 disabled。 */}
-              <ToolbarButton
-                label={boundingBoxEnabled ? "隐藏外包围盒与尺寸" : "显示外包围盒与尺寸标注"}
-                active={boundingBoxEnabled}
-                aria-pressed={boundingBoxEnabled}
-                onClick={() => onToggleBoundingBox?.(!boundingBoxEnabled)}
-              >
-                <BoundingBoxIcon className="size-4" strokeWidth={2} />
-              </ToolbarButton>
-
-              {/* 「导出模型」已按需求隐藏（用户 2026-09-15）。原实现：
-              <StepExportDropdown
-                selectedEntry={selectedEntry}
-                onExportModelFile={onExportModelFile}
-                fileAccessBusyKey={fileAccessBusyKey}
-                triggerClassName={FLOATING_TOOL_BAR_BUTTON_CLASSES}
-                iconClassName="size-4"
-                contentAlign="end"
-                contentSide="bottom"
-                contentSideOffset={6}
-              />
-              */}
-            </>
-          )}
-        </div>
-        </div>
-      </TooltipProvider>
-
-      {!previewMode && supportsTool(renderFormat, "draw") && drawToolActive ? (
+      {!previewMode && supportsDraw && drawToolActive ? (
         <DrawingToolbar
-          className={CAD_WORKSPACE_TOOLBAR_DESKTOP_WIDTH_CLASS}
+          className="w-fit max-w-full"
           drawingToolOptions={drawingToolOptions}
           drawingTool={drawingTool}
           handleSelectDrawingTool={handleSelectDrawingTool}
@@ -432,8 +263,256 @@ function DesktopFloatingToolBar({
           canUndoDrawing={canUndoDrawing}
           canRedoDrawing={canRedoDrawing}
           drawingStrokes={drawingStrokes}
+          onExitDrawing={() => handleSelectTabToolMode("references")}
         />
       ) : null}
+
+      <TooltipProvider delayDuration={250}>
+        <div className="flex w-fit max-w-full items-center gap-1.5 self-center">
+          {!previewMode ? drawingViewToolbar : null}
+
+          {previewMode ? (
+            // 沉浸自动旋转模式：清晰展示状态并提供显式退出按钮
+            <div
+              className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit items-center gap-2.5 py-[7px] pl-3.5 pr-2.5 ${DOCK_SURFACE_CLASS}`}
+              onPointerEnter={onToolbarEnter}
+              onPointerLeave={onToolbarLeave}
+            >
+              <span className="text-xs font-medium text-sidebar-foreground/85">
+                自动旋转展示中
+              </span>
+              {showAnimationPlay ? (
+                <button
+                  type="button"
+                  onClick={handleAnimationPlayToggle}
+                  disabled={animationPlayDisabled}
+                  className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-xs font-medium text-sidebar-foreground/80 transition hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-45"
+                >
+                  {animationPlaying ? (
+                    <Pause className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                  ) : (
+                    <Play className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                  )}
+                  <span>{animationLabel}</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleExitPreviewMode}
+                className="inline-flex items-center gap-1 rounded-[5px] bg-sidebar-accent px-2.5 py-1 text-xs font-semibold text-sidebar-accent-foreground transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              >
+                <X className="size-3.5" strokeWidth={2.4} aria-hidden="true" />
+                <span>退出 (Esc)</span>
+              </button>
+            </div>
+          ) : (
+            <div
+              role="toolbar"
+              aria-label="模型工具栏"
+              className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit max-w-full items-center gap-[3px] self-center px-1.5 py-[5px] ${DOCK_SURFACE_CLASS}`}
+              onPointerEnter={onToolbarEnter}
+              onPointerLeave={onToolbarLeave}
+            >
+              {/* 组 1：高频交互模式（选择 / 测量 / 动画或位姿按能力显示） */}
+              {showPrimaryInteractionGroup ? (
+                <>
+                  {supportsSelect ? (
+                    <DockButton
+                      label="选择"
+                      tooltip={selectTooltip}
+                      active={referenceSelectionDeferred ? false : selectionToolActive}
+                      onClick={() => handleSelectTabToolMode("references")}
+                      disabled={selectDisabled}
+                      aria-pressed={referenceSelectionDeferred ? false : selectionToolActive}
+                    >
+                      <MousePointer2 className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                    </DockButton>
+                  ) : null}
+
+                  {supportsMeasure ? (
+                    <DockButton
+                      label="测量"
+                      tooltip={measureToolActive ? "退出测量模式" : "测量距离、孔径与角度"}
+                      shortcut="M"
+                      active={measureToolActive}
+                      badge={measurementCount > 0 ? measurementCount : null}
+                      onClick={() => handleSelectTabToolMode(measureToolActive ? "references" : "measure")}
+                      disabled={captureDisabled}
+                      aria-pressed={measureToolActive}
+                    >
+                      <Ruler className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                    </DockButton>
+                  ) : null}
+
+                  {animationButton}
+
+                  {capabilities.posePicker ? (
+                    <DockButton
+                      label="位姿"
+                      tooltip="选择机器人位姿"
+                      active={urdfPosePickerActive}
+                      onClick={handleToggleUrdfPosePicker}
+                      disabled={posePickerDisabled}
+                      aria-pressed={urdfPosePickerActive}
+                    >
+                      <Crosshair className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                    </DockButton>
+                  ) : null}
+
+                  <span className={DOCK_SEPARATOR_CLASS} aria-hidden="true" />
+                </>
+              ) : null}
+
+              {/* 组 2：显示与尺寸 */}
+              {capabilities.displayModes && displayMode ? (
+                <DisplayModeDropdown
+                  value={displayMode}
+                  onValueChange={onDisplayModeChange}
+                  variant="dock"
+                  contentAlign="center"
+                  contentSide="top"
+                  contentSideOffset={10}
+                />
+              ) : null}
+
+              <DockButton
+                label="尺寸框"
+                tooltip={boundingBoxEnabled ? "隐藏外包围盒与长宽高尺寸" : "显示外包围盒与长宽高尺寸"}
+                active={boundingBoxEnabled}
+                aria-pressed={boundingBoxEnabled}
+                onClick={() => onToggleBoundingBox?.(!boundingBoxEnabled)}
+              >
+                <BoundingBoxIcon className="size-[17px]" strokeWidth={2} />
+              </DockButton>
+
+              <span className={DOCK_SEPARATOR_CLASS} aria-hidden="true" />
+
+              {/* 组 3：视角与姿态 */}
+              <ViewDirectionDropdown
+                onSelectView={onSelectViewDirection}
+                disabled={captureDisabled}
+                variant="dock"
+                contentAlign="center"
+                contentSide="top"
+                contentSideOffset={10}
+              />
+
+              <DockButton
+                label="复位"
+                tooltip="重置视角与缩放至居中"
+                disabled={captureDisabled || !zoomControlsVisible}
+                onClick={() => onZoomReset?.()}
+              >
+                <RotateCcw className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+              </DockButton>
+
+              {/* 摆正 / 复位：圆件（无主加工方向）置灰保留并给出解释性提示 */}
+              <DockButton
+                label={alignmentEnabled ? "已摆正" : "摆正"}
+                tooltip={alignmentTooltip}
+                active={alignmentEnabled}
+                disabled={!alignmentAvailable}
+                aria-pressed={alignmentEnabled}
+                onClick={() => onToggleAlignment?.(!alignmentEnabled)}
+              >
+                <PartAlignmentIcon className="size-[17px]" strokeWidth={2} />
+              </DockButton>
+
+              <span className={DOCK_SEPARATOR_CLASS} aria-hidden="true" />
+
+              {/* 组 4：低频功能折叠进「更多」（平移 / 批注 / 自动旋转 / 缩放微调） */}
+              <DropdownMenu open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+                <DockDropdownTrigger
+                  label="更多"
+                  tooltip="平移、批注、自动旋转与缩放微调"
+                  active={inMoreMode}
+                  dot={inMoreMode}
+                  menuOpen={moreMenuOpen}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                  }}
+                >
+                  <Ellipsis className="size-[17px]" strokeWidth={2.2} aria-hidden="true" />
+                </DockDropdownTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  side="top"
+                  sideOffset={10}
+                  className={cn("min-w-[216px]", DOCK_POPOVER_CLASS)}
+                >
+                  <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                    辅助工具
+                  </DropdownMenuLabel>
+
+                  {supportsPan ? (
+                    <DropdownMenuItem
+                      disabled={captureDisabled}
+                      className={cn(
+                        "gap-2 rounded-[5px] py-1.5 text-[13px]",
+                        panToolActive && "bg-sidebar-accent font-semibold text-sidebar-accent-foreground"
+                      )}
+                      onSelect={() => handleSelectTabToolMode(panToolActive ? "references" : "pan")}
+                    >
+                      <Hand className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                      <span>平移视图</span>
+                      <span className="ml-auto inline-flex items-center gap-1 pl-3 text-[11px] font-normal text-muted-foreground">
+                        {panToolActive ? (
+                          <Check className="size-3.5 text-primary" strokeWidth={2.4} aria-hidden="true" />
+                        ) : (
+                          "右键可直拖"
+                        )}
+                      </span>
+                    </DropdownMenuItem>
+                  ) : null}
+
+                  {supportsDraw ? (
+                    <DropdownMenuItem
+                      disabled={captureDisabled}
+                      className={cn(
+                        "gap-2 rounded-[5px] py-1.5 text-[13px]",
+                        drawToolActive && "bg-sidebar-accent font-semibold text-sidebar-accent-foreground"
+                      )}
+                      onSelect={() => handleSelectTabToolMode(drawToolActive ? "references" : "draw")}
+                    >
+                      <PenTool className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                      <span>画面批注</span>
+                      <span className="ml-auto inline-flex items-center gap-1 pl-3 text-[11px] font-normal text-muted-foreground">
+                        {drawToolActive ? (
+                          <Check className="size-3.5 text-primary" strokeWidth={2.4} aria-hidden="true" />
+                        ) : (
+                          "2D 标记"
+                        )}
+                      </span>
+                    </DropdownMenuItem>
+                  ) : null}
+
+                  <DropdownMenuItem
+                    disabled={captureDisabled}
+                    className="gap-2 rounded-[5px] py-1.5 text-[13px]"
+                    onSelect={() => handleEnterPreviewMode?.()}
+                  >
+                    <Orbit className="size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                    <span>自动旋转展示</span>
+                    <span className="ml-auto pl-3 text-[11px] text-muted-foreground">
+                      沉浸浏览
+                    </span>
+                  </DropdownMenuItem>
+
+                  {zoomControlsVisible ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <CompactZoomRow
+                        zoomPercent={zoomPercent}
+                        onZoomPercentChange={onZoomPercentChange}
+                      />
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
+        </div>
+      </TooltipProvider>
     </div>
   );
 }

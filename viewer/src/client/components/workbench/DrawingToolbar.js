@@ -16,7 +16,8 @@ export default function DrawingToolbar({
   handleClearDrawings,
   canUndoDrawing,
   canRedoDrawing,
-  drawingStrokes
+  drawingStrokes,
+  onExitDrawing
 }) {
   const historyUndo = handleUndoDrawing;
   const historyRedo = handleRedoDrawing;
@@ -70,11 +71,24 @@ export default function DrawingToolbar({
       >
         <Trash2 className="size-4" strokeWidth={2} aria-hidden="true" />
       </ToolbarButton>
+
+      {onExitDrawing ? (
+        <>
+          <span className="mx-0.5 h-5 w-px self-center bg-sidebar-foreground/15" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={onExitDrawing}
+            className="h-8 rounded-[5px] px-2.5 text-xs font-semibold text-primary transition hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          >
+            完成批注
+          </button>
+        </>
+      ) : null}
     </div>
   );
 
   return (
-    <ToolbarShell className={cn("p-1.5", className)}>
+    <ToolbarShell className={cn("rounded-[6px] p-1.5", className)}>
       <TooltipProvider delayDuration={250}>
         {scrollLayout ? (
           <ScrollArea
