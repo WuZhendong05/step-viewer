@@ -6,8 +6,6 @@ import {
   getCadManifestSnapshot,
   readActiveAssetKey,
   readActiveCadDir,
-  readActiveTask,
-  ensureTaskResolved,
   resolveActiveAssetFeaturesUrl,
 } from "./cadManifestStore.js";
 
@@ -84,48 +82,6 @@ test("readActiveCadDir follows the path when it changes", () => {
     setHref("http://viewer.test/tmp/other");
     assert.equal(readActiveCadDir(), "/tmp/other");
   });
-});
-
-// --- task mode: opaque ?task= share URLs, dir only in memory ---
-
-test("readActiveTask returns the opaque taskId", () => {
-  withWindow("http://viewer.test/?task=20260821_115310_bd87a6&file=part.step", () => {
-    assert.equal(readActiveTask(), "20260821_115310_bd87a6");
-  });
-});
-
-test("readActiveTask is empty outside task mode", () => {
-  withWindow("http://viewer.test/tmp/models?file=a.step", () => {
-    assert.equal(readActiveTask(), "");
-  });
-});
-
-test("task mode: readActiveCadDir is empty before resolve and never reads the URL path", () => {
-  // The URL only carries the taskId; before the resolver returns, there is no dir.
-  withWindow("http://viewer.test/?task=20260821_115310_bd87a6", () => {
-    assert.equal(readActiveCadDir(), "");
-  });
-});
-
-test("ensureTaskResolved caches the dir in memory via /__cad/resolve", async () => {
-  const calls = [];
-  const previousWindow = globalThis.window;
-  const previousFetch = globalThis.fetch;
-  globalThis.window = { location: { href: "http://viewer.test/?task=20260821_115310_bd87a6" } };
-  globalThis.fetch = async (url) => {
-    calls.push(String(url));
-    return { ok: true, json: async () => ({ dir: "D:/uploads/20260821_115310_bd87a6" }) };
-  };
-  try {
-    assert.equal(await ensureTaskResolved(), "D:/uploads/20260821_115310_bd87a6");
-    assert.equal(readActiveCadDir(), "D:/uploads/20260821_115310_bd87a6");
-    assert.equal(calls.length, 1, "resolver should be called once");
-    assert.ok(calls[0].includes("/__cad/resolve"), calls[0]);
-    assert.ok(calls[0].includes("task=20260821_115310_bd87a6"), calls[0]);
-  } finally {
-    globalThis.window = previousWindow;
-    globalThis.fetch = previousFetch;
-  }
 });
 
 // --- OSS asset mode: /embed?key=<sha256> ---

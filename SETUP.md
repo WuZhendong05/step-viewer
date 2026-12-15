@@ -162,9 +162,3 @@ curl http://<本机IP>:8420/api/v1/assets/<key>
 
 `stepEntityId` 列当前由 `cadgen` 在构建 GLB 时通过纯 OCP 映射通道（`cadgen/_internal/step_entity_ids.py`）**直接内联注入**（`CADGEN_INLINE_ENTITY_IDS=1` 默认开启），无需外部 `pythonocc` 进程即可完成 100% 面级实体编号关联。
 
-诊断校验：
-
-```bash
-# 使用 OCP 校验指定目录下 STEP 构建产物是否含 stepEntityId 列及覆盖率
-<CAD_PYTHON> tools/verify_inline_entity_ids.py check <step_dir>
-```

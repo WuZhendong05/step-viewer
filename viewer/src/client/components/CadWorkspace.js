@@ -267,13 +267,11 @@ import {
 import { checkMoveIt2ServerLive, moveit2ServerEnabled, requestMoveIt2Server } from "cadjs/lib/urdf/moveit2ServerClient";
 import {
   bootstrapAssetKeyStartup,
-  consumeBootstrapFeaturesPayload,
   peekBootstrapServerInfo,
   readActiveAssetKey,
   readActiveCadDir,
   readActiveFeatureScope,
   readActiveFeaturesUrl,
-  readActiveTask,
   requestArtifactStatus,
   resolveActiveAssetFeaturesUrl
 } from "../workbench/cadManifestStore.js";
@@ -411,7 +409,7 @@ function readDirectorySessionState(viewportWidth = readViewerViewportWidth()) {
 function readInitialFileSheetOpen() {
   const cadParam = readCadParam();
   const hasFeaturesParam = Boolean(readFeaturesParam() || readActiveFeatureScope() || readActiveFeaturesUrl());
-  const isInitialStepUrl = Boolean(readActiveTask() || readActiveAssetKey() || /\.(step|stp)$/i.test(String(cadParam || "").trim()));
+  const isInitialStepUrl = Boolean(readActiveAssetKey() || /\.(step|stp)$/i.test(String(cadParam || "").trim()));
   if (isInitialStepUrl) {
     return hasFeaturesParam && shouldCadWorkspaceDefaultFileSettingsOpen(readViewerViewportWidth());
   }
@@ -4601,24 +4599,11 @@ export default function CadWorkspace({
       return;
     }
     let cancelled = false;
-    const bootFeatures = consumeBootstrapFeaturesPayload(featuresFileParam);
-    if (bootFeatures) {
-      setFeatureRecognitionPayload(bootFeatures);
-      setFeatureRecognitionError("");
-      setFeatureRecognitionLoading(false);
-      return () => {
-        cancelled = true;
-      };
-    }
     setFeatureRecognitionLoading(true);
     const isRemoteFeaturesUrl = /^https?:\/\//i.test(featuresFileParam);
-    // Task mode: ?features= is a task-relative name; drive the asset read by ?task=.
-    const activeTask = readActiveTask();
     const url = isRemoteFeaturesUrl
       ? featuresFileParam
-      : activeTask && featuresFileParam && !/^([A-Za-z]:[\\/]|\/)/.test(featuresFileParam)
-        ? `/__cad/asset?task=${encodeURIComponent(activeTask)}&file=${encodeURIComponent(featuresFileParam)}`
-        : `/__cad/asset?file=${encodeURIComponent(featuresFileParam)}`;
+      : `/__cad/asset?file=${encodeURIComponent(featuresFileParam)}`;
     fetch(url, isRemoteFeaturesUrl ? { mode: "cors", referrerPolicy: "no-referrer" } : undefined)
       .then((response) => {
         if (!response.ok) {
@@ -4784,7 +4769,7 @@ export default function CadWorkspace({
     if (!externalReadySentRef.current) {
       externalReadySentRef.current = true;
       postToHost(buildReadyMessage({
-        taskId: readActiveTask() || "",
+        taskId: "",
         assetKey: readActiveAssetKey() || "",
         file: readCadParam() || selectedEntry?.urlPath || selectedEntry?.file || ""
       }));

@@ -427,45 +427,6 @@ class LocalAssetBackend:
 
     # POST /__cad/artifact build — subprocess cadgen.step_artifact (OCP stays out of
     # the server process).
-    def read_bootstrap(self, root_dir: str = "", file_ref: str = "", features_ref: str = "") -> dict:
-        """Single-pass bootstrap payload for task/single-file viewer startup."""
-        import json
-
-        resolved_root = self.resolve_root(root_dir)
-        catalog = self.read_catalog(root_dir=root_dir, file_ref=file_ref)
-        artifact = self.artifact_status(file_ref, resolved_root, catalog) if file_ref else None
-        assembly = None
-        if file_ref and artifact and artifact.get("state") == artifact_mod.ARTIFACT_STATE_READY:
-            entry = self.catalog_entry_for_file_ref(catalog, file_ref)
-            glb_rel = ((entry or {}).get("relations") or {}).get("glb") or {}
-            pkg_dir = str(glb_rel.get("assetFile") or glb_rel.get("file") or "").strip()
-            if pkg_dir:
-                desc_path = os.path.join(pkg_dir, "assembly.json")
-                if os.path.isfile(desc_path):
-                    try:
-                        with open(desc_path, "r", encoding="utf-8") as handle:
-                            assembly = json.load(handle)
-                    except (OSError, ValueError):
-                        assembly = None
-        features = None
-        feat = str(features_ref or "").strip()
-        if feat:
-            feat_path = feat if os.path.isabs(feat) else os.path.join(resolved_root["rootPath"], feat.lstrip("/"))
-            try:
-                candidate = self.asset_path_for_file_ref(feat_path, resolved_root=resolved_root, root_dir=root_dir)
-                if candidate and os.path.isfile(candidate):
-                    with open(candidate, "r", encoding="utf-8-sig") as handle:
-                        features = json.load(handle)
-            except (ForbiddenAssetError, OSError, ValueError):
-                features = None
-        return {
-            "dir": resolved_root["dir"],
-            "catalog": catalog,
-            "artifact": artifact,
-            "assembly": assembly,
-            "features": features,
-        }
-
     def generate_step_artifact(self, file_ref, force, resolved_root, catalog, *, priority: int = 0):
         resolved = self.resolve_step_source(file_ref, resolved_root)
         step_path = resolved["stepPath"]
@@ -721,12 +682,6 @@ _LINK_UPLOAD_PARENT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.ab
 def _link_upload_root() -> str:
     configured = os.environ.get(_LINK_UPLOAD_ENV, "").strip()
     return os.path.abspath(configured) if configured else os.path.join(_LINK_UPLOAD_PARENT, "uploads")
-
-
-def _new_task_id() -> str:
-    import secrets
-    import time
-    return f"{time.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
 
 
 def normalise_step_name(step_name: str) -> str:

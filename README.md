@@ -6,8 +6,8 @@
 
 - **模型查看**：在浏览器中打开 STEP/STL/3MF/DXF/URDF/SRDF/SDF 文件（Three.js 渲染）；对 STEP 模型启用零依赖二进制 GLB 快速解析、单次拉取复用拓扑，非 STEP 格式（DXF / URDF / SRDF / SDF / STL / 3MF / Implicit CAD）通过 `React.lazy` 与动态 `import()` 按需懒加载。
 - **加工特征高亮**：加载 `特征识别 JSON`（报价版），按 `relatedEntityIds` 关联到 GLB 拓扑面并高亮。
-- **纯 OCP 构建与内联实体注入**：STEP 由 `cadgen`（纯 OCP 通道，跳过 `build123d` 冷导入）构建 GLB 并在生成阶段直接内联注入 `stepEntityId` 与 `.glb.gz` 预压缩侧车（4.7×–5.7× 体积压缩）；`tools/step_feature_augment.py` 保留作为历史无列 GLB 的兜底兼容。
-- **后台预热与优先级调度（默认开启）**：上传 API 同步落盘并触发 `heapq` 优先级工作池预热（交互请求优先于后台预热），配合跨任务 SHA256 硬链接去重缓存（`_cache/`），重复上传秒级复用；用户打开 URL 时通过单跳 `GET /__cad/bootstrap` 与 `gzip`/`immutable` 协商实现首帧秒开。可 `--no-prewarm` 关闭预热。
+- **纯 OCP 构建与内联实体注入**：STEP 由 `cadgen`（纯 OCP 通道，跳过 `build123d` 冷导入）构建 GLB 并在生成阶段直接内联注入 `stepEntityId` 与 `.glb.gz` 预压缩侧车（4.7×–5.7× 体积压缩）。
+- **后台预热与优先级调度（默认开启）**：上传 API 触发 `heapq` 优先级常驻工作池预热（交互请求优先于后台预热），配合 OSS 内容寻址 SHA256 去重与 `gzip`/`immutable` 缓存实现秒开；可 `--no-prewarm` 关闭预热。
 - **对外资产 API**（`server_py/api_server.py`，端口 8420）：内网无鉴权 REST API（`/api/v1/assets`），拉取 `stepUrl` → 内容寻址去重 → 构建 `.glb.gz` 上传 OSS → 返回 `/embed?key=<sha256>`。
 - **双 URL 形态**：
   - *embed 模式*（对外业务系统集成）：`http://<host>:3245/embed?key=<assetKey>`（浏览器直拉 OSS 渲染）
@@ -32,7 +32,7 @@
 | 目录 | 内容 | 是否入库 |
 |---|---|---|
 | `viewer/` | 应用：前端 `src/`、后端 `server_py/`、构建 `dist/`、测试、`packages/cadgen` | ✅ 源码入库 |
-| `tools/` | `prune_cache.py`（GLB 缓存安全清理）、`verify_inline_entity_ids.py`（实体 ID 回归校验）、`step_feature_augment.py`（兼容兜底）、`deploy/`（ECS 一键部署） | ✅ 入库 |
+| `tools/` | `deploy/`（ECS 一键部署）、`bench_*.py`（本地构建压测）、`oss.example.json` / `mysql.example.json`（配置模板） | ✅ 入库 |
 | `samples/` | 示例 STEP 与特征识别结果（真实零件数据） | ❌ 不入库（本地） |
 | `step/` | 批量零件 STEP（真实零件） | ❌ 不入库（本地） |
 | `uploads/` | 运行时上传数据 | ❌ 不入库（本地） |

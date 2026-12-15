@@ -123,14 +123,11 @@ class ServerHttpPerfTests(unittest.TestCase):
         with open(js_path + ".gz", "wb") as f:
             f.write(gzip.compress(js_bytes))
 
-        self._task_id = "20261204_090002_cccccc"
-        task_dir = os.path.join(self._tmp.name, self._task_id)
-        os.makedirs(task_dir, exist_ok=True)
-        with open(os.path.join(task_dir, "demo.step"), "wb") as f:
+        self._model_dir = os.path.join(self._tmp.name, "models")
+        os.makedirs(self._model_dir, exist_ok=True)
+        with open(os.path.join(self._model_dir, "demo.step"), "wb") as f:
             f.write(b"ISO-10303-21;\nEND-ISO-10303-21;\n")
-        with open(os.path.join(task_dir, "demo.特征识别.json"), "w", encoding="utf-8") as f:
-            f.write('{"code":200,"features":[]}')
-        pkg_dir = os.path.join(task_dir, "__cadgen__", "models", "demo.step")
+        pkg_dir = os.path.join(self._model_dir, "__cadgen__", "models", "demo.step")
         comp_dir = os.path.join(pkg_dir, "components")
         os.makedirs(comp_dir, exist_ok=True)
         raw_glb = b"glTF" + b"\x00" * 100
@@ -182,27 +179,20 @@ class ServerHttpPerfTests(unittest.TestCase):
         self.assertEqual(status2, 304)
 
     def test_component_glb_serves_precompressed_gz_and_immutable(self):
-        glb_rel = "__cadgen__/models/demo.step/components/0123456789abcdef.glb"
+        from urllib.parse import urlencode
+
+        glb_abs = os.path.join(
+            self._model_dir, "__cadgen__", "models", "demo.step", "components", "0123456789abcdef.glb"
+        )
+        qs = urlencode({"dir": self._model_dir, "file": glb_abs})
         status, hdrs, body = self._get(
-            f"/__cad/asset?task={self._task_id}&file={glb_rel}",
+            f"/__cad/asset?{qs}",
             {"Accept-Encoding": "gzip"},
         )
         self.assertEqual(status, 200)
         self.assertIn("immutable", hdrs.get("cache-control", ""))
         self.assertEqual(hdrs.get("content-encoding"), "gzip")
         self.assertEqual(gzip.decompress(body), b"glTF" + b"\x00" * 100)
-
-    def test_bootstrap_single_hop(self):
-        status, _hdrs, body = self._get(
-            f"/__cad/bootstrap?task={self._task_id}&file=demo.step&features=demo.%E7%89%B9%E5%BE%81%E8%AF%86%E5%88%AB.json"
-        )
-        self.assertEqual(status, 200)
-        data = json.loads(body.decode("utf-8"))
-        self.assertEqual(data["task"], self._task_id)
-        self.assertIn("server", data)
-        self.assertIn("catalog", data)
-        self.assertIn("artifact", data)
-        self.assertEqual(data["features"], {"code": 200, "features": []})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,4 @@
-import { entryAssetUrl } from "cadjs/lib/entryAssets.js";
 import { seedRenderJson } from "cadjs/lib/renderAssetClient.js";
-import { resolvePackageAssetUrl } from "../components/workbench/hooks/packageAssetUrl.js";
 
 const CAD_CATALOG_REFRESH_INTERVAL_MS = 2_000;
 const CAD_CATALOG_FETCH_TIMEOUT_MS = 10_000;
@@ -8,16 +6,10 @@ const CAD_ASSET_ENSURE_TIMEOUT_MS = 180_000;
 const CAD_ASSET_POLL_INTERVAL_MS = 800;
 const CAD_DIR_QUERY_PARAM = "dir";
 const CAD_FILE_QUERY_PARAM = "file";
-const CAD_TASK_QUERY_PARAM = "task";
 const CAD_ASSET_KEY_QUERY_PARAM = "key";
 const CAD_FEATURE_SCOPE_QUERY_PARAM = "featureScope";
 const CAD_FEATURES_URL_QUERY_PARAM = "featuresUrl";
 
-// Task mode: an opaque ?task=<taskId> share URL. The resolved absolute directory
-// lives ONLY here (in-memory) and is fed to /__cad/* as ?dir= — it is never written
-// back to the address bar, history, or shared links.
-let _taskDir = "";
-let _taskResolvePromise = null;
 let _bootstrapState = null;
 
 function normalizeCadManifest(manifest) {
@@ -111,11 +103,6 @@ function readSearchParam(name) {
   } catch {
     return "";
   }
-}
-
-/** The opaque taskId of the current page, or "" when not in task mode. */
-export function readActiveTask() {
-  return readSearchParam(CAD_TASK_QUERY_PARAM);
 }
 
 /** The content-addressed OSS asset key (?key=<sha256>), or "" when not in asset mode. */
@@ -347,116 +334,6 @@ export function consumeBootstrapArtifactStatus(fileRef) {
   return status;
 }
 
-export function consumeBootstrapFeaturesPayload(featuresParam) {
-  if (!_bootstrapState?.features) {
-    return null;
-  }
-  const requested = String(featuresParam || "").trim();
-  const bootFeatures = String(_bootstrapState.featuresParam || "").trim();
-  if (bootFeatures && requested && bootFeatures !== requested) {
-    return null;
-  }
-  const payload = _bootstrapState.features;
-  _bootstrapState.features = null;
-  return payload;
-}
-
-export async function bootstrapTaskStartup() {
-  const task = readActiveTask();
-  if (!task || typeof window === "undefined") {
-    return false;
-  }
-  let payload = null;
-  try {
-    const preflight = window.__cadBootstrapPromise;
-    if (preflight) {
-      delete window.__cadBootstrapPromise;
-      payload = await preflight;
-    }
-    if (!payload) {
-      const url = `/__cad/bootstrap${window.location.search || `?task=${encodeURIComponent(task)}`}`;
-      const response = await fetchWithTimeout(
-        url,
-        { cache: "no-store" },
-        CAD_CATALOG_FETCH_TIMEOUT_MS,
-        "Timed out bootstrapping CAD task"
-      );
-      if (response.ok) {
-        payload = await response.json();
-      }
-    }
-  } catch {
-    payload = null;
-  }
-  if (!payload || typeof payload !== "object" || !payload.dir || !payload.catalog) {
-    return false;
-  }
-  _taskDir = String(payload.dir || "").trim();
-  const fileParam = readSearchParam(CAD_FILE_QUERY_PARAM);
-  const featuresParam = readSearchParam("features");
-  _bootstrapState = {
-    task,
-    file: fileParam,
-    featuresParam,
-    server: payload.server || null,
-    artifact: payload.artifact || null,
-    features: payload.features || null,
-  };
-  if (payload.assembly && payload.artifact?.state === "ready" && Array.isArray(payload.catalog?.entries)) {
-    const matchedEntry = payload.catalog.entries.find(
-      (entry) => !fileParam || entry?.rootRelativeFile === fileParam || entry?.file === fileParam
-    ) || payload.catalog.entries[0];
-    const glbUrl = matchedEntry ? entryAssetUrl(matchedEntry, "glb") : "";
-    const assemblyUrl = glbUrl ? resolvePackageAssetUrl(glbUrl, "assembly.json") : "";
-    if (assemblyUrl) {
-      seedRenderJson(assemblyUrl, payload.assembly);
-    }
-  }
-  publishCadManifest(payload.catalog, {
-    hydrated: true,
-    refreshing: false,
-    error: "",
-    activeDir: _taskDir,
-  });
-  return true;
-}
-
-/**
- * Resolve ?task=<taskId> to its absolute uploads directory via the constrained
- * server resolver (/__cad/resolve). The result is cached in memory ONLY — never
- * in the URL. Resolves to "" when there is no task.
- */
-export async function ensureTaskResolved() {
-  const task = readActiveTask();
-  if (!task) {
-    return "";
-  }
-  if (_taskDir) {
-    return _taskDir;
-  }
-  if (_taskResolvePromise) {
-    return _taskResolvePromise;
-  }
-  _taskResolvePromise = (async () => {
-    const url = `/__cad/resolve?${new URLSearchParams({ task }).toString()}`;
-    const response = await fetchWithTimeout(
-      url,
-      { cache: "no-store" },
-      CAD_CATALOG_FETCH_TIMEOUT_MS,
-      "Timed out resolving task"
-    );
-    if (!response.ok) {
-      throw new Error(await readJsonError(response, `Failed to resolve task ${response.status}`));
-    }
-    const payload = await response.json();
-    _taskDir = String(payload?.dir || "").trim();
-    return _taskDir;
-  })().finally(() => {
-    _taskResolvePromise = null;
-  });
-  return _taskResolvePromise;
-}
-
 /**
  * The directory the page is showing: the URL's PATH, exactly as in a file:// URL.
  *
@@ -474,11 +351,6 @@ export function readActiveCadDir() {
   // OSS asset mode: never treat the URL pathname (e.g. "/embed") as a local dir.
   if (readActiveAssetKey()) {
     return "";
-  }
-  // Task mode: the directory comes from the in-memory resolver cache, never from
-  // the URL (the URL only carries the opaque taskId). Empty until resolved.
-  if (readActiveTask()) {
-    return _taskDir;
   }
   let pathname = "";
   try {
@@ -502,12 +374,7 @@ function cadApiUrl(path, {
   params = {},
 } = {}) {
   const url = new URL(path, "http://cad.local");
-  const task = readActiveTask();
-  if (task) {
-    // Task mode: drive reads by the opaque taskId (server resolves the dir);
-    // the absolute dir is never placed on the wire either.
-    url.searchParams.set(CAD_TASK_QUERY_PARAM, task);
-  } else if (activeDir) {
+  if (activeDir) {
     url.searchParams.set(CAD_DIR_QUERY_PARAM, activeDir);
   }
   if (includeFile) {
@@ -709,26 +576,12 @@ if (typeof window !== "undefined") {
   };
 
   const activeAssetKey = readActiveAssetKey();
-  const activeTask = readActiveTask();
   if (activeAssetKey) {
     bootstrapAssetKeyStartup().catch((error) => {
       if (import.meta.env.DEV) {
         console.warn("Failed to bootstrap OSS CAD asset", error);
       }
     });
-  } else if (activeTask) {
-    bootstrapTaskStartup()
-      .then((ok) => {
-        if (ok) {
-          return;
-        }
-        return ensureTaskResolved().finally(() => refreshCadCatalog());
-      })
-      .catch((error) => {
-        if (import.meta.env.DEV) {
-          console.warn("Failed to bootstrap CAD task", error);
-        }
-      });
   } else {
     refreshCadCatalog().catch((error) => {
       if (import.meta.env.DEV) {
@@ -737,8 +590,8 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Task / OSS asset mode displays a single model; avoid pointless 2s catalog polling.
-  if (!refreshLoopStarted && !activeTask && !activeAssetKey) {
+  // OSS asset mode displays a single model; avoid pointless 2s catalog polling.
+  if (!refreshLoopStarted && !activeAssetKey) {
     refreshLoopStarted = true;
     window.setInterval(() => {
       if (document.visibilityState !== "hidden") {

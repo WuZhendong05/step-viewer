@@ -8,9 +8,6 @@
     "start": "node scripts/start-viewer.mjs",
     "serve": "python3 -m server_py.server",
     "serve:api": "python3 -m server_py.api_server",
-    "moveit2:setup": "moveit2_server/setup.sh",
-    "moveit2:check": "moveit2_server/check-moveit2-server.sh",
-    "moveit2:serve": "moveit2_server/run-moveit2-server.sh",
     "build": "vite build",
     "test": "node scripts/run-tests.mjs"
   },
