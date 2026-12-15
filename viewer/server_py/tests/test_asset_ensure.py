@@ -149,9 +149,26 @@ class AssetEnsureServerTest(unittest.TestCase):
         self.assertTrue(info["ossAssetsEnabled"])
         self.assertEqual(info["ossPublicBaseUrl"], self.obj_store.public_base_url)
         self.assertEqual(info["schemaTag"], asset_pipeline.current_schema_tag())
+        self.assertIsInstance(info.get("workerPool"), dict)
+        self.assertIn("alive", info["workerPool"])
         dumped = json.dumps(info)
         self.assertNotIn("super-secret-ak", dumped)
         self.assertNotIn("super-secret-sk", dumped)
+
+    def test_asset_status_sanitizes_failed_error_paths(self):
+        bad_key = "c" * 64
+        self.store.mark_failed(
+            bad_key,
+            schema_tag=asset_pipeline.current_schema_tag(),
+            file_name="broken.step",
+            error_code="build_failed",
+            error_msg=r"failed to read STEP file: C:\Users\14418\AppData\Local\Temp\cad_asset_999\broken.step",
+        )
+        st, data = self._req("GET", f"/__cad/asset-status?key={bad_key}")
+        self.assertEqual(st, 200)
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(data["error"], "failed to read STEP file")
+        self.assertNotIn("C:\\Users", data["error"])
 
     def test_lazy_rebuild_from_source_step_and_cache_hit(self):
         # Missing asset returns 404

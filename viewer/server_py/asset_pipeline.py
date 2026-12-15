@@ -11,9 +11,12 @@ deleted immediately after upload to OSS (zero local disk accumulation).
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import secrets
 import shutil
+import sys
 import tempfile
 import time
 
@@ -26,6 +29,87 @@ from . import cadgen_bridge
 from . import object_store as object_store_mod
 from . import scanner
 from . import timing as timing_mod
+
+
+_WINDOWS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'`,;:)\]}>]+")
+_UNC_PATH_RE = re.compile(r"\\\\[^\s\"'`,;:)\]}>]+")
+_UNIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])/(?:tmp|var|home|root|Users|opt|etc|srv|mnt|data|app|private)(?:/[^\s\"'`,;:)\]}>]*)+"
+)
+_TEMP_DIR_TOKEN_RE = re.compile(r"\bcad_asset_[^\s\"'`,;:)\]}>]+")
+_KNOWN_CODE_PREFIX_RE = re.compile(
+    r"^(?:build_failed|asset_build_error|viewer_http_error|viewer_unreachable|source_not_found)\s*:\s*",
+    re.IGNORECASE,
+)
+
+_DEFAULT_ERROR_MESSAGES = {
+    "build_failed": "STEP render artifact build failed",
+    "asset_build_error": "asset build failed",
+    "viewer_http_error": "viewer backend build failed",
+    "viewer_unreachable": "viewer backend unreachable",
+    "source_not_found": "asset source not found",
+}
+
+
+def sanitize_build_error(raw_error: str, *, error_code: str = "build_failed") -> str:
+    """Return a caller-safe, single-line error summary without host paths or raw JSON."""
+    code = str(error_code or "build_failed").strip() or "build_failed"
+    fallback = _DEFAULT_ERROR_MESSAGES.get(code, "asset build failed")
+    text = str(raw_error or "").strip()
+    if not text:
+        return fallback
+
+    # Unwrap accidental nested JSON error payloads (e.g. legacy HTTP 500 wrappers).
+    json_start = text.find("{")
+    json_end = text.rfind("}")
+    if json_start != -1 and json_end > json_start:
+        try:
+            nested = json.loads(text[json_start : json_end + 1])
+            if isinstance(nested, dict):
+                nested_code = str(nested.get("errorCode") or "").strip()
+                nested_err = str(nested.get("error") or "").strip()
+                if nested_code:
+                    code = nested_code
+                    fallback = _DEFAULT_ERROR_MESSAGES.get(code, fallback)
+                if nested_err:
+                    text = nested_err
+        except ValueError:
+            pass
+
+    # Strip repeated internal error-code prefixes (e.g. DB "build_failed: ...").
+    while True:
+        stripped = _KNOWN_CODE_PREFIX_RE.sub("", text, count=1).strip()
+        if stripped == text:
+            break
+        text = stripped
+
+    low = text.lower()
+    if (
+        "failed to read step file" in low
+        or "step file does not exist" in low
+        or "expected a step/stp file" in low
+    ):
+        return "failed to read STEP file"
+    if "timed out" in low or "timeout" in low:
+        return "STEP build timed out"
+    if code == "viewer_unreachable":
+        return "viewer backend unreachable"
+    if "assembly.json" in low or "component glb missing" in low:
+        return "invalid render package output"
+    if low.startswith("oss ") or "osserror" in low:
+        return "object storage error"
+    if "viewer asset-ensure http" in low:
+        return "viewer backend build failed"
+
+    cleaned = _WINDOWS_PATH_RE.sub("", text)
+    cleaned = _UNC_PATH_RE.sub("", cleaned)
+    cleaned = _UNIX_PATH_RE.sub("", cleaned)
+    cleaned = _TEMP_DIR_TOKEN_RE.sub("", cleaned)
+    cleaned = " ".join(cleaned.split()).strip(" :;,-")
+    cleaned = re.sub(r"\s+(?:in|at|for)$", "", cleaned, flags=re.IGNORECASE).strip(" :;,-")
+    if not cleaned:
+        return fallback
+    return cleaned[:200]
 
 
 def current_schema_tag() -> str:
@@ -280,14 +364,19 @@ def ensure_asset_package(
             worker_cwd = tempfile.gettempdir()
             res = run_fn("cadgen.step_artifact", args, worker_cwd, priority=priority)
             if not isinstance(res, dict) or not res.get("ok"):
-                err = str((res or {}).get("error") or "STEP render artifact build failed")
+                raw_err = str((res or {}).get("error") or "STEP render artifact build failed")
+                print(
+                    f"[asset_pipeline] build failed key={key[:12]} code=build_failed: {raw_err}",
+                    file=sys.stderr,
+                )
+                safe_err = sanitize_build_error(raw_err, error_code="build_failed")
                 store.mark_failed(
                     key,
                     schema_tag=schema_tag,
                     file_name=eff_name,
                     oss_url=package_base_url,
                     error_code="build_failed",
-                    error_msg=err,
+                    error_msg=safe_err,
                 )
                 return {
                     "ok": False,
@@ -295,7 +384,7 @@ def ensure_asset_package(
                     "status": "failed",
                     "schemaTag": schema_tag,
                     "errorCode": "build_failed",
-                    "error": err,
+                    "error": safe_err,
                 }
 
             t_build = time.perf_counter()
@@ -303,13 +392,18 @@ def ensure_asset_package(
             upload_stats = obj_store.upload_render_package(key, schema_tag, pkg_dir)
             t_upload = time.perf_counter()
         except Exception as exc:  # noqa: BLE001
+            print(
+                f"[asset_pipeline] build error key={key[:12]} code=asset_build_error: {exc}",
+                file=sys.stderr,
+            )
+            safe_err = sanitize_build_error(str(exc), error_code="asset_build_error")
             store.mark_failed(
                 key,
                 schema_tag=schema_tag,
                 file_name=eff_name,
                 oss_url=package_base_url,
                 error_code="asset_build_error",
-                error_msg=str(exc),
+                error_msg=safe_err,
             )
             return {
                 "ok": False,
@@ -317,7 +411,7 @@ def ensure_asset_package(
                 "status": "failed",
                 "schemaTag": schema_tag,
                 "errorCode": "asset_build_error",
-                "error": str(exc),
+                "error": safe_err,
             }
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)

@@ -22,6 +22,7 @@ viewer where loopback binding is the trust boundary. Do NOT bind a non-loopback
 from __future__ import annotations
 
 import argparse
+import errno
 import gzip
 import os
 import re
@@ -58,6 +59,25 @@ else:
 
 LOCAL_SERVER_FEATURES = ["path-directory"]
 _BAD_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_CLIENT_DISCONNECT_ERRNOS = frozenset({
+    errno.EPIPE,
+    errno.ECONNRESET,
+    errno.ECONNABORTED,
+})
+_CLIENT_DISCONNECT_WINERRORS = frozenset({10053, 10054})
+
+
+def _is_client_disconnect_error(exc: BaseException | None) -> bool:
+    if exc is None:
+        return False
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "winerror", None) in _CLIENT_DISCONNECT_WINERRORS:
+            return True
+        if getattr(exc, "errno", None) in _CLIENT_DISCONNECT_ERRNOS:
+            return True
+    return False
 
 
 def _strict_decode_uri_component(value: str) -> str:
@@ -122,6 +142,7 @@ def _server_info(root_dir: str = "") -> dict:
         server_features=LOCAL_SERVER_FEATURES,
     )
     info["schemaTag"] = asset_pipeline.current_schema_tag()
+    info["workerPool"] = worker_client.pool_status()
     obj_store = _get_object_store()
     if obj_store is not None:
         info["ossAssetsEnabled"] = True
@@ -228,6 +249,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_dist(path)
         except backend_mod.ForbiddenAssetError:
             self._send_json(403, {"error": "Forbidden"})
+        except OSError as exc:
+            if _is_client_disconnect_error(exc):
+                if _Ctx.debug:
+                    print(f"client disconnected during GET {path}: {type(exc).__name__}", file=sys.stderr)
+                return
+            self._send_json(400, {"error": self._report_internal_error(exc)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(400, {"error": self._report_internal_error(exc)})
 
@@ -247,6 +274,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
         except backend_mod.ForbiddenAssetError:
             self._send_json(403, {"error": "Forbidden"})
+        except OSError as exc:
+            if _is_client_disconnect_error(exc):
+                if _Ctx.debug:
+                    print(f"client disconnected during POST {path}: {type(exc).__name__}", file=sys.stderr)
+                return
+            self._send_json(400, {"ok": False, "error": self._report_internal_error(exc)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(400, {"ok": False, "error": self._report_internal_error(exc)})
 
@@ -477,8 +510,14 @@ class Handler(BaseHTTPRequestHandler):
             "fileName": (rec or {}).get("fileName") or "",
         }
         if status == "failed":
-            payload["errorCode"] = (rec or {}).get("errorCode") or "build_failed"
-            payload["error"] = (rec or {}).get("errorMsg") or "asset build failed"
+            err_code = (rec or {}).get("errorCode") or "build_failed"
+            raw_err = (rec or {}).get("errorMsg") or ""
+            payload["errorCode"] = err_code
+            payload["error"] = (
+                raw_err
+                if (_Ctx.debug and raw_err)
+                else asset_pipeline.sanitize_build_error(raw_err, error_code=err_code)
+            )
         else:
             payload["packageBaseUrl"] = obj_store.public_package_base_url(key, schema_tag)
             if status == "stale":
@@ -555,6 +594,15 @@ class Handler(BaseHTTPRequestHandler):
 class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
     request_queue_size = 256
     daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        _, exc, _ = sys.exc_info()
+        if _is_client_disconnect_error(exc):
+            if _Ctx.debug:
+                host, port = client_address[:2] if isinstance(client_address, tuple) else (client_address, 0)
+                print(f"client disconnected ({host}:{port}): {type(exc).__name__}", file=sys.stderr)
+            return
+        super().handle_error(request, client_address)
 
 
 def main(argv=None):

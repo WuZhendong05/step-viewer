@@ -356,6 +356,25 @@ def warmup_pool(repo_root: str = "") -> None:
         t.join(timeout=60.0)
 
 
+def pool_status() -> dict:
+    """Return a lightweight, non-blocking snapshot of the warm CAD worker pool."""
+    enabled = _worker_enabled()
+    configured = _worker_count() if enabled else 0
+    with _POOL_LOCK:
+        spawned = len(_POOL)
+        alive = sum(1 for worker in _POOL if worker._alive())
+        idle = len(_IDLE)
+        queued = len(_WAITERS)
+    return {
+        "enabled": enabled,
+        "configured": configured,
+        "spawned": spawned,
+        "alive": alive,
+        "idle": idle,
+        "queued": queued,
+    }
+
+
 def run_cadgen(module: str, args, repo_root: str, *, priority: int = 0) -> dict:
     """Warm-worker equivalent of :func:`cadgen_bridge.run_cadgen`. Raises
     :class:`_WorkerError` on a transport/spawn fault (caller falls back to cold).

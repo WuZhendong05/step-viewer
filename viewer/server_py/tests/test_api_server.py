@@ -312,6 +312,79 @@ class ApiServerTest(unittest.TestCase):
         api_server._Ctx.viewer_port = 3456
         self.assertEqual(api_server._viewer_authority(), "10.0.0.5:3456")
 
+    def test_handle_error_suppresses_client_disconnect_tracebacks(self):
+        import contextlib
+        import io
+        from server_py import server as viewer_server
+
+        for mod, server_cls in (
+            (api_server, api_server._HighConcurrencyHTTPServer),
+            (viewer_server, viewer_server._HighConcurrencyHTTPServer),
+        ):
+            srv = server_cls.__new__(server_cls)
+            old_debug = mod._Ctx.debug
+            try:
+                mod._Ctx.debug = False
+                for exc_cls in (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                    buf = io.StringIO()
+                    with contextlib.redirect_stderr(buf):
+                        try:
+                            raise exc_cls("peer closed")
+                        except exc_cls:
+                            srv.handle_error(None, ("127.0.0.1", 52654))
+                    self.assertEqual(buf.getvalue(), "", f"{mod.__name__} leaked {exc_cls.__name__}")
+
+                # Debug mode logs one concise line without a traceback.
+                mod._Ctx.debug = True
+                buf_dbg = io.StringIO()
+                with contextlib.redirect_stderr(buf_dbg):
+                    try:
+                        raise ConnectionResetError("peer closed")
+                    except ConnectionResetError:
+                        srv.handle_error(None, ("127.0.0.1", 52654))
+                self.assertIn("ConnectionResetError", buf_dbg.getvalue())
+                self.assertNotIn("Traceback", buf_dbg.getvalue())
+
+                # Real unexpected errors still print a traceback.
+                mod._Ctx.debug = False
+                buf_err = io.StringIO()
+                with contextlib.redirect_stderr(buf_err):
+                    try:
+                        raise RuntimeError("unexpected boom")
+                    except RuntimeError:
+                        srv.handle_error(None, ("127.0.0.1", 52654))
+                self.assertIn("RuntimeError: unexpected boom", buf_err.getvalue())
+            finally:
+                mod._Ctx.debug = old_debug
+
+    def test_sanitize_build_error_strips_paths_and_wrappers(self):
+        from server_py import asset_pipeline
+
+        self.assertEqual(
+            asset_pipeline.sanitize_build_error(
+                r"failed to read STEP file: C:\Users\14418\AppData\Local\Temp\cad_asset_abc\model.step"
+            ),
+            "failed to read STEP file",
+        )
+        self.assertEqual(
+            asset_pipeline.sanitize_build_error(
+                "component c0 build failed at /tmp/cad_asset_xyz/part.step"
+            ),
+            "component c0 build failed",
+        )
+        self.assertEqual(
+            asset_pipeline.sanitize_build_error(
+                "cadgen worker timed out: worker did not answer within 600s"
+            ),
+            "STEP build timed out",
+        )
+        self.assertEqual(
+            asset_pipeline.sanitize_build_error(
+                "connection refused", error_code="viewer_unreachable"
+            ),
+            "viewer backend unreachable",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -153,9 +153,38 @@ class AssetsApiTest(unittest.TestCase):
 
         class _FakeViewerHandler(BaseHTTPRequestHandler):
             calls: list[dict] = []
+            runner = staticmethod(_fake_cadgen_runner)
 
             def log_message(self, *args):
                 pass
+
+            def do_GET(self):
+                parts = urlsplit(self.path)
+                if parts.path == "/__cad/server":
+                    body = json.dumps(
+                        {
+                            "ok": True,
+                            "ossAssetsEnabled": True,
+                            "schemaTag": asset_pipeline.current_schema_tag(),
+                            "workerPool": {
+                                "enabled": True,
+                                "configured": 2,
+                                "spawned": 1,
+                                "alive": 1,
+                                "idle": 1,
+                                "queued": 0,
+                            },
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def do_POST(self):
                 parts = urlsplit(self.path)
@@ -170,7 +199,7 @@ class AssetsApiTest(unittest.TestCase):
                     store=store,
                     file_name=q.get("fileName", ""),
                     claim=(q.get("claim") == "1"),
-                    runner=_fake_cadgen_runner,
+                    runner=type(self).runner,
                 )
                 body = json.dumps(res).encode("utf-8")
                 self.send_response(200 if res.get("ok") else 500)
@@ -365,6 +394,134 @@ class AssetsApiTest(unittest.TestCase):
         )
         self.assertEqual(st_ok, 200)
         self.assertEqual(ok_data["status"], "ready")
+
+    def test_put_features_requires_existing_asset(self):
+        missing_key = "e" * 64
+        feat_payload = json.dumps({"features": [{"id": 1}]}).encode("utf-8")
+        st, body = self._req(
+            "PUT",
+            f"/api/v1/assets/{missing_key}/features/dfm_v1",
+            feat_payload,
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(st, 404)
+        self.assertEqual(body["error"], "asset not found")
+        self.assertFalse(
+            self.obj_store.exists(self.obj_store.feature_object_key(missing_key, "dfm_v1"))
+        )
+
+        # Also rejected via POST route for non-existent short key
+        st_post, _ = self._req(
+            "POST",
+            "/api/v1/assets/nonexistent123/features",
+            feat_payload,
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_post, 404)
+        self.assertFalse(
+            self.obj_store.exists(self.obj_store.feature_object_key("nonexistent123", "default"))
+        )
+
+        # Self-healing: asset present in OSS source.step.gz without a local DB row is allowed.
+        self.obj_store.upload_source_step(missing_key, STEP_DOC)
+        st_ok, ok_body = self._req(
+            "PUT",
+            f"/api/v1/assets/{missing_key}/features/dfm_v1",
+            feat_payload,
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertEqual(ok_body["key"], missing_key)
+        self.assertTrue(
+            self.obj_store.exists(self.obj_store.feature_object_key(missing_key, "dfm_v1"))
+        )
+
+    def test_failed_build_sanitizes_host_paths_in_response_and_db(self):
+        def _failing_runner(_module, _args, _root, priority=0):
+            return {
+                "ok": False,
+                "error": r"failed to read STEP file: C:\Users\14418\AppData\Local\Temp\cad_asset_abc123\model.step",
+            }
+
+        self.viewer_handler_cls.runner = staticmethod(_failing_runner)
+        step_url = f"http://127.0.0.1:{self.step_port}/bad.step"
+        st, data = self._req(
+            "POST",
+            "/api/v1/assets",
+            json.dumps({"stepUrl": step_url, "wait": True}).encode("utf-8"),
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(st, 502)
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(data["error"], "failed to read STEP file")
+        self.assertNotIn("C:\\Users", data["error"])
+        self.assertNotIn("cad_asset_", data["error"])
+
+        # Stored DB row must also be sanitized and not duplicated by api_server HTTPError handler.
+        rows = self.store.list_by_key(STEP_SHA)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "failed")
+        self.assertNotIn("C:\\Users", rows[0]["errorMsg"])
+        self.assertNotIn("cad_asset_", rows[0]["errorMsg"])
+        self.assertNotIn("HTTP 500", rows[0]["errorMsg"])
+
+        # Subsequent GET / verbose GET stay sanitized.
+        st_get, got = self._req("GET", f"/api/v1/assets/{STEP_SHA}?verbose=1")
+        self.assertEqual(st_get, 200)
+        self.assertEqual(got["status"], "failed")
+        self.assertEqual(got["error"], "failed to read STEP file")
+        self.assertNotIn("C:\\Users", got["errorMsg"])
+
+        # Defense-in-depth: pre-existing legacy dirty DB row is sanitized on read too.
+        legacy_key = "d" * 64
+        self.store.mark_failed(
+            legacy_key,
+            schema_tag=asset_pipeline.current_schema_tag(),
+            file_name="legacy.step",
+            error_code="viewer_http_error",
+            error_msg=(
+                'viewer asset-ensure HTTP 500: {"ok":false,"errorCode":"build_failed",'
+                '"error":"failed to read STEP file: C:\\\\Users\\\\14418\\\\AppData\\\\Local\\\\Temp\\\\cad_asset_zz\\\\model.step"}'
+            ),
+        )
+        st_leg, leg = self._req("GET", f"/api/v1/assets/{legacy_key}")
+        self.assertEqual(st_leg, 200)
+        self.assertEqual(leg["error"], "failed to read STEP file")
+
+    def test_healthz_reports_dependencies_and_deep_mode(self):
+        st, data = self._req("GET", "/healthz")
+        self.assertEqual(st, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["degraded"])
+        self.assertEqual(data["schemaTag"], asset_pipeline.current_schema_tag())
+        deps = data["dependencies"]
+        self.assertTrue(deps["viewer"]["reachable"])
+        self.assertEqual(deps["viewer"]["workerPool"]["alive"], 1)
+        self.assertTrue(deps["oss"]["configured"])
+        self.assertTrue(deps["assetStore"]["ok"])
+        self.assertTrue(deps["prewarm"]["enabled"])
+
+        st_deep, deep = self._req("GET", "/healthz?deep=1")
+        self.assertEqual(st_deep, 200)
+        self.assertTrue(deep["ok"])
+        self.assertTrue(deep["dependencies"]["oss"]["reachable"])
+
+        # When viewer is unreachable, default /healthz stays 200 (degraded=True), ?deep=1 returns 503.
+        old_url = api_server._Ctx.prewarm_url
+        api_server._Ctx.prewarm_url = "http://127.0.0.1:1"
+        try:
+            st_deg, deg = self._req("GET", "/healthz")
+            self.assertEqual(st_deg, 200)
+            self.assertTrue(deg["ok"])
+            self.assertTrue(deg["degraded"])
+            self.assertFalse(deg["dependencies"]["viewer"]["reachable"])
+
+            st_503, deep_fail = self._req("GET", "/healthz?deep=1")
+            self.assertEqual(st_503, 503)
+            self.assertFalse(deep_fail["ok"])
+            self.assertTrue(deep_fail["degraded"])
+        finally:
+            api_server._Ctx.prewarm_url = old_url
 
 
 if __name__ == "__main__":

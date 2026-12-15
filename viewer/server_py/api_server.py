@@ -18,6 +18,7 @@ import argparse
 import concurrent.futures
 import email
 import email.policy
+import errno
 import hashlib
 import json
 import os
@@ -61,6 +62,25 @@ _ASSET_RE = re.compile(r"^/api/v1/assets/([^/]+)$")
 _ASSET_FEATURES_RE = re.compile(r"^/api/v1/assets/([^/]+)/features(?:/([^/]+))?$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _MAX_BATCH_STATUS_KEYS = 500
+_CLIENT_DISCONNECT_ERRNOS = frozenset({
+    errno.EPIPE,
+    errno.ECONNRESET,
+    errno.ECONNABORTED,
+})
+_CLIENT_DISCONNECT_WINERRORS = frozenset({10053, 10054})
+
+
+def _is_client_disconnect_error(exc: BaseException | None) -> bool:
+    if exc is None:
+        return False
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "winerror", None) in _CLIENT_DISCONNECT_WINERRORS:
+            return True
+        if getattr(exc, "errno", None) in _CLIENT_DISCONNECT_ERRNOS:
+            return True
+    return False
 
 
 class _Ctx:
@@ -73,6 +93,7 @@ class _Ctx:
     debug = False
     prewarm = True
     prewarm_url = ""
+    prewarm_workers = 2
     prewarm_timeout = 300
     prewarm_executor = None
     url_timeout = DEFAULT_URL_TIMEOUT
@@ -374,11 +395,98 @@ def _get_asset_store() -> asset_store_mod.AssetStoreBase:
     return asset_store_mod.get_asset_store(backend_mod._link_upload_root(), worker_offset=0)
 
 
-def _is_verbose_query(query_str: str) -> bool:
+def _is_truthy_query(query_str: str, key: str) -> bool:
     if not query_str:
         return False
-    values = parse_qs(query_str).get("verbose") or []
+    values = parse_qs(query_str).get(key) or []
     return any(str(v).strip().lower() in {"1", "true", "yes"} for v in values)
+
+
+def _is_verbose_query(query_str: str) -> bool:
+    return _is_truthy_query(query_str, "verbose")
+
+
+def _probe_viewer_health(*, timeout: float = 0.5) -> dict:
+    base = (_Ctx.prewarm_url or f"http://{_viewer_authority()}").rstrip("/")
+    url = f"{base}/__cad/server"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        info = json.loads(raw.decode("utf-8") or "{}")
+        result: dict = {
+            "url": base,
+            "reachable": True,
+        }
+        if isinstance(info, dict):
+            if "ossAssetsEnabled" in info:
+                result["ossAssetsEnabled"] = bool(info.get("ossAssetsEnabled"))
+            if info.get("schemaTag"):
+                result["schemaTag"] = str(info.get("schemaTag"))
+            if isinstance(info.get("workerPool"), dict):
+                result["workerPool"] = info["workerPool"]
+        return result
+    except urllib.error.HTTPError as exc:
+        return {"url": base, "reachable": False, "error": f"HTTP {exc.code}"}
+    except Exception:  # noqa: BLE001
+        return {"url": base, "reachable": False, "error": "unreachable"}
+
+
+def _build_healthz_payload(*, deep: bool = False) -> tuple[int, dict]:
+    schema_tag = asset_pipeline.current_schema_tag()
+    viewer_info = _probe_viewer_health(timeout=2.0 if deep else 0.5)
+
+    store_info: dict = {"backend": "unknown", "ok": False}
+    try:
+        store = _get_asset_store()
+        store_info["backend"] = getattr(store, "backend_name", "unknown")
+        if deep:
+            store.get("0" * 64)
+        store_info["ok"] = True
+    except Exception:  # noqa: BLE001
+        store_info["ok"] = False
+
+    oss_info: dict = {"configured": False}
+    obj_store = None
+    try:
+        obj_store = _get_object_store()
+    except Exception:  # noqa: BLE001
+        obj_store = None
+    if obj_store is not None:
+        oss_info["configured"] = True
+        oss_info["useInternal"] = bool(obj_store.config.use_internal)
+        if deep:
+            try:
+                obj_store.exists(obj_store.object_key("_healthz_probe"))
+                oss_info["reachable"] = True
+            except Exception:  # noqa: BLE001
+                oss_info["reachable"] = False
+
+    prewarm_info = {
+        "enabled": bool(_Ctx.prewarm),
+        "workers": int(_Ctx.prewarm_workers) if _Ctx.prewarm else 0,
+    }
+
+    deps_ok = (
+        bool(viewer_info.get("reachable"))
+        and bool(store_info.get("ok"))
+        and bool(oss_info.get("configured"))
+        and (bool(oss_info.get("reachable")) if deep else True)
+    )
+    payload: dict = {
+        "ok": deps_ok if deep else True,
+        "service": "cad-viewer-upload-api",
+        "schemaTag": schema_tag,
+        "degraded": not deps_ok,
+        "dependencies": {
+            "viewer": viewer_info,
+            "oss": oss_info,
+            "assetStore": store_info,
+            "prewarm": prewarm_info,
+        },
+    }
+    status_code = 200 if (not deep or deps_ok) else 503
+    return status_code, payload
 
 
 def _asset_payload(
@@ -401,11 +509,25 @@ def _asset_payload(
     payload["status"] = status
     payload["embedUrl"] = _asset_embed_url(key, feature_scope=feature_scope)
     if status == "failed":
-        err = str(record.get("errorMsg") or record.get("errorCode") or "asset build failed").strip()
+        raw_err = str(record.get("errorMsg") or "").strip()
+        err_code = str(record.get("errorCode") or "build_failed").strip()
+        err = (
+            raw_err
+            if (_Ctx.debug and raw_err)
+            else asset_pipeline.sanitize_build_error(raw_err, error_code=err_code)
+        )
         if err:
             payload["error"] = err
     if verbose:
         pkg_url = record.get("ossUrl") or obj_store.public_package_base_url(key, schema_tag)
+        raw_err_msg = str(record.get("errorMsg") or "").strip()
+        safe_err_msg = (
+            raw_err_msg
+            if (_Ctx.debug or not raw_err_msg)
+            else asset_pipeline.sanitize_build_error(
+                raw_err_msg, error_code=str(record.get("errorCode") or "build_failed")
+            )
+        )
         payload.update(
             {
                 "id": record.get("id") or 0,
@@ -417,7 +539,7 @@ def _asset_payload(
                 "glbGzBytes": int(record.get("glbGzBytes") or 0),
                 "buildMs": int(record.get("buildMs") or 0),
                 "isDedup": bool(record.get("isDedup")),
-                "errorMsg": record.get("errorMsg") or "",
+                "errorMsg": safe_err_msg,
                 "createdAt": record.get("createdAt"),
                 "updatedAt": record.get("updatedAt"),
             }
@@ -474,14 +596,21 @@ def _trigger_asset_build(
             status=payload.get("status"),
         )
         if not payload.get("ok") and payload.get("status") != "ready":
-            err = str(payload.get("error") or payload.get("status") or "asset build failed")
-            store.mark_failed(
-                asset_key,
-                schema_tag=schema_tag,
-                file_name=file_name,
-                error_code=str(payload.get("errorCode") or "build_failed"),
-                error_msg=err,
-            )
+            err_code = str(payload.get("errorCode") or "build_failed")
+            raw_err = str(payload.get("error") or payload.get("status") or "asset build failed")
+            print(f"asset build {asset_key[:12]} failed ({err_code}): {raw_err}", file=sys.stderr)
+            safe_err = asset_pipeline.sanitize_build_error(raw_err, error_code=err_code)
+            latest = store.get(asset_key)
+            if not (latest and latest.get("status") == "failed" and latest.get("schemaTag") == schema_tag):
+                store.mark_failed(
+                    asset_key,
+                    schema_tag=schema_tag,
+                    file_name=file_name,
+                    error_code=err_code,
+                    error_msg=safe_err,
+                )
+            payload["errorCode"] = err_code
+            payload["error"] = safe_err
         return payload
     except urllib.error.HTTPError as exc:
         body_text = ""
@@ -489,26 +618,55 @@ def _trigger_asset_build(
             body_text = exc.read().decode("utf-8", errors="replace")[:500]
         except Exception:
             pass
-        err = f"viewer asset-ensure HTTP {exc.code}: {body_text}"
-        print(f"asset build {asset_key[:12]} failed: {err}", file=sys.stderr)
-        store.mark_failed(
-            asset_key,
-            schema_tag=schema_tag,
-            file_name=file_name,
-            error_code="viewer_http_error",
-            error_msg=err,
+        print(
+            f"asset build {asset_key[:12]} failed: viewer asset-ensure HTTP {exc.code}: {body_text}",
+            file=sys.stderr,
         )
-        return {"ok": False, "key": asset_key, "status": "failed", "error": err}
+        err_code = "viewer_http_error"
+        raw_err = f"viewer asset-ensure HTTP {exc.code}"
+        try:
+            parsed = json.loads(body_text) if body_text else None
+            if isinstance(parsed, dict):
+                if parsed.get("errorCode"):
+                    err_code = str(parsed["errorCode"])
+                if parsed.get("error"):
+                    raw_err = str(parsed["error"])
+        except ValueError:
+            pass
+        safe_err = asset_pipeline.sanitize_build_error(raw_err, error_code=err_code)
+        latest = store.get(asset_key)
+        if not (latest and latest.get("status") == "failed" and latest.get("schemaTag") == schema_tag):
+            store.mark_failed(
+                asset_key,
+                schema_tag=schema_tag,
+                file_name=file_name,
+                error_code=err_code,
+                error_msg=safe_err,
+            )
+        return {
+            "ok": False,
+            "key": asset_key,
+            "status": "failed",
+            "errorCode": err_code,
+            "error": safe_err,
+        }
     except Exception as exc:  # noqa: BLE001
         print(f"asset build {asset_key[:12]} failed: {exc}", file=sys.stderr)
+        safe_err = asset_pipeline.sanitize_build_error(str(exc), error_code="viewer_unreachable")
         store.mark_failed(
             asset_key,
             schema_tag=schema_tag,
             file_name=file_name,
             error_code="viewer_unreachable",
-            error_msg=str(exc),
+            error_msg=safe_err,
         )
-        return {"ok": False, "key": asset_key, "status": "failed", "error": str(exc)}
+        return {
+            "ok": False,
+            "key": asset_key,
+            "status": "failed",
+            "errorCode": "viewer_unreachable",
+            "error": safe_err,
+        }
     finally:
         if local_step_path:
             asset_pipeline.cleanup_handoff_step(local_step_path)
@@ -557,7 +715,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parts = urlsplit(self.path)
             if parts.path == "/healthz":
-                self._send_json(200, {"ok": True, "service": "cad-viewer-upload-api"})
+                status_code, health_payload = _build_healthz_payload(
+                    deep=_is_truthy_query(parts.query, "deep")
+                )
+                self._send_json(status_code, health_payload)
                 return
             if parts.path == "/":
                 self._send_json(200, {
@@ -582,6 +743,12 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             self._send_json(404, {"error": "not found"})
+        except OSError as exc:
+            if _is_client_disconnect_error(exc):
+                if _Ctx.debug:
+                    print(f"client disconnected during GET {self.path}: {type(exc).__name__}", file=sys.stderr)
+                return
+            self._send_json(500, {"error": self._report_internal_error(exc)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": self._report_internal_error(exc)})
 
@@ -684,6 +851,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = self._read_body()
         _validate_features_json(body)
+        store = _get_asset_store()
+        schema_tag = asset_pipeline.current_schema_tag()
+        asset_exists = (
+            store.get(key) is not None
+            or obj_store.package_exists(key, schema_tag)
+            or obj_store.exists(obj_store.source_step_object_key(key))
+        )
+        if not asset_exists:
+            self._send_json(404, {"error": "asset not found"})
+            return
         uploaded = obj_store.upload_features(key, scope, body)
         resp_body: dict = {
             "key": key,
@@ -910,6 +1087,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
         except object_store_mod.OssError as exc:
             self._send_json(502, {"error": str(exc)})
+        except OSError as exc:
+            if _is_client_disconnect_error(exc):
+                if _Ctx.debug:
+                    print(f"client disconnected during PUT {self.path}: {type(exc).__name__}", file=sys.stderr)
+                return
+            self._send_json(500, {"error": self._report_internal_error(exc)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": self._report_internal_error(exc)})
 
@@ -941,6 +1124,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
         except object_store_mod.OssError as exc:
             self._send_json(502, {"error": str(exc)})
+        except OSError as exc:
+            if _is_client_disconnect_error(exc):
+                if _Ctx.debug:
+                    print(f"client disconnected during POST {self.path}: {type(exc).__name__}", file=sys.stderr)
+                return
+            self._send_json(500, {"error": self._report_internal_error(exc)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": self._report_internal_error(exc)})
 
@@ -950,6 +1139,15 @@ class Handler(BaseHTTPRequestHandler):
 class _HighConcurrencyHTTPServer(ThreadingHTTPServer):
     request_queue_size = 256
     daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        _, exc, _ = sys.exc_info()
+        if _is_client_disconnect_error(exc):
+            if _Ctx.debug:
+                host, port = client_address[:2] if isinstance(client_address, tuple) else (client_address, 0)
+                print(f"client disconnected ({host}:{port}): {type(exc).__name__}", file=sys.stderr)
+            return
+        super().handle_error(request, client_address)
 
 
 def main(argv=None):
@@ -1000,12 +1198,13 @@ def main(argv=None):
     _Ctx.debug = bool(args.debug)
     _Ctx.prewarm = bool(args.prewarm)
     _Ctx.prewarm_url = (args.prewarm_url or "").strip() or f"http://127.0.0.1:{_Ctx.viewer_port}"
+    _Ctx.prewarm_workers = max(1, int(args.prewarm_workers))
     _Ctx.prewarm_timeout = max(1, int(args.prewarm_timeout))
     _Ctx.oss_config_file = (args.oss_config_file or "").strip()
     _Ctx.object_store = None
     _Ctx.asset_store = asset_store_mod.get_asset_store(upload_root, worker_offset=0)
     _Ctx.prewarm_executor = (
-        concurrent.futures.ThreadPoolExecutor(max_workers=max(1, int(args.prewarm_workers)))
+        concurrent.futures.ThreadPoolExecutor(max_workers=_Ctx.prewarm_workers)
         if _Ctx.prewarm else None
     )
 
