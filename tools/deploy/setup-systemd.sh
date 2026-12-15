@@ -24,6 +24,18 @@ VIEWER_HOST="${VIEWER_HOST:?VIEWER_HOST must be set (public IP or LAN address)}"
 CAD_WORKERS="${CAD_WORKERS:-1}"
 PREWARM_WORKERS="${PREWARM_WORKERS:-1}"
 
+# Multi-worker mode: disable nested in-worker parallelism by default so each
+# warm OCCT worker owns 1 core cleanly (avoids N*M thread oversubscription and
+# cold-spawning sub-processes on >=6-component mechanical parts). Override via
+# CADGEN_MESH_PARALLEL / CADGEN_COMPONENT_WORKERS if needed.
+if [ "$CAD_WORKERS" -ge 2 ]; then
+  CADGEN_MESH_PARALLEL="${CADGEN_MESH_PARALLEL:-0}"
+  CADGEN_COMPONENT_WORKERS="${CADGEN_COMPONENT_WORKERS:-1}"
+else
+  CADGEN_MESH_PARALLEL="${CADGEN_MESH_PARALLEL:-1}"
+  CADGEN_COMPONENT_WORKERS="${CADGEN_COMPONENT_WORKERS:-}"
+fi
+
 install -d "$APP_DIR/secrets"
 
 # ----------------------------------------------------------------- viewer ---
@@ -41,6 +53,8 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONUTF8=1
 Environment=LANG=C.UTF-8
 Environment=VIEWER_CAD_WORKERS=$CAD_WORKERS
+Environment=CADGEN_MESH_PARALLEL=$CADGEN_MESH_PARALLEL
+${CADGEN_COMPONENT_WORKERS:+Environment=CADGEN_COMPONENT_WORKERS=$CADGEN_COMPONENT_WORKERS}
 Environment=VIEWER_TIMING_LOG=1
 Environment=VIEWER_DISABLE_NATIVE_SAVE_DIALOG=1
 ExecStart=$CAD_PY -m server_py.server --host 0.0.0.0 --port $VIEWER_PORT
