@@ -77,6 +77,7 @@ CPU_N=$(nproc)
 if [ -z "${CAD_WORKERS:-}" ]; then
   if   [ "$MEM_KB" -lt 3000000 ]; then CAD_WORKERS=1
   elif [ "$MEM_KB" -lt 6000000 ]; then CAD_WORKERS=2
+  elif [ "$CPU_N" -ge 8 ] && [ "$MEM_KB" -ge 12000000 ]; then CAD_WORKERS=6
   else CAD_WORKERS=4; fi
 fi
 PREWARM_WORKERS="${PREWARM_WORKERS:-$CAD_WORKERS}"
@@ -347,12 +348,12 @@ ${C_OK}部署完成${C_RESET}
               （⚠️ api 单元 Requires=viewer，重启 viewer 会连带停 api，两个一起 restart）
 EOF
 
-# 大机器给一条明确的调参提示（4 是项目在本机验证过的甜点，8C/16G 可再往上试）
-if [ "$CPU_N" -ge 8 ] && [ "$MEM_KB" -ge 8000000 ] && [ "$CAD_WORKERS" -lt 6 ]; then
+# 超大机器给一条调参提示（8C/16G 已自动默认 6 车道）
+if [ "$CPU_N" -ge 16 ] && [ "$MEM_KB" -ge 24000000 ] && [ "$CAD_WORKERS" -lt 10 ]; then
   cat <<EOF
 
   本机 ${CPU_N} 核 / $((MEM_KB/1024)) MB，若并发上传较多可提高车道数（单 worker 约 0.5~0.6 GB）：
-    sudo env CAD_WORKERS=6 PREWARM_WORKERS=6 bash $APP_DIR/tools/deploy/deploy-from-codeload.sh --skip-deps
+    sudo env CAD_WORKERS=10 PREWARM_WORKERS=10 bash $APP_DIR/tools/deploy/deploy-from-codeload.sh --skip-deps
 EOF
 fi
 
