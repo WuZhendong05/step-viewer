@@ -58,25 +58,11 @@ class _WorkerTimeout(_WorkerTransportError):
     same pathological file)."""
 
 
-def _request_timeout() -> float:
-    """Seconds a single worker request may take before the worker is recycled.
-    A generous default: real multi-minute builds exist; only a truly hung OCP
-    parse should trip it."""
-    try:
-        return max(1.0, float(os.environ.get("VIEWER_CAD_WORKER_TIMEOUT", "600")))
-    except ValueError:
-        return 600.0
-
-
 class CadWorker:
     """Manages a single warm worker subprocess. Thread-safe; requests serialized."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        # Pool slot: a NON-BLOCKING ownership flag used by the pool to tell whether
-        # this worker is idle. The actual request serialization still uses _lock;
-        # _slot is only a "is someone using me right now" signal for dispatch.
-        self._slot = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._next_id = 0
         self._invokes = 0
@@ -189,7 +175,7 @@ class CadWorker:
             proc.stdin.flush()
         except (OSError, ValueError) as exc:
             raise _WorkerTransportError(f"worker stdin write failed: {exc}") from exc
-        line = self._readline_timed(proc, _request_timeout())
+        line = self._readline_timed(proc, cadgen_bridge._request_timeout())
         if line == "":  # EOF: the worker died (e.g. OCP segfault)
             raise _WorkerTransportError("worker closed the connection (no response)")
         try:
@@ -368,11 +354,6 @@ def warmup_pool(repo_root: str = "") -> None:
         t.start()
     for t in threads:
         t.join(timeout=60.0)
-
-
-def get_client() -> CadWorker:
-    """Single-worker accessor (health checks / callers that want one lane)."""
-    return _ensure_pool()[0]
 
 
 def run_cadgen(module: str, args, repo_root: str, *, priority: int = 0) -> dict:

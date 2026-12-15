@@ -3,8 +3,6 @@
 但**不经 HTTP / 上传 / 轮询**，用于和"计划任务 + 上传 API"的端到端耗时做对照。
 
     # 本地 4 并发（预热 8 件把 4 个 worker 全部拉起后再计时）
-    rem VIEWER_PYTHONOCC_PYTHON 指向本机"OCC 命名空间"的 Python（见 README 环境说明）
-    set VIEWER_PYTHONOCC_PYTHON=<本机 OCC 环境 python.exe>
     set VIEWER_CAD_WORKERS=4
     python tools/bench_local_parallel.py samples/100 4 8
 
@@ -13,9 +11,6 @@
 
 参数: <dir> [并发数=4] [预热件数=0]
 产物: <dir>/__cadgen__/models/<step>/（始终 --force 重建，避免命中缓存）
-
-⚠️ 必须设置 VIEWER_PYTHONOCC_PYTHON，否则 GLB 缺 stepEntityId 注入列，
-   与 HTTP 口径不一致（注入是生产链路的一部分）。
 """
 import glob
 import os
@@ -53,9 +48,6 @@ def main(argv):
     if not files:
         print("no STEP files under", target)
         return 2
-    if not os.environ.get("VIEWER_PYTHONOCC_PYTHON"):
-        print("!! VIEWER_PYTHONOCC_PYTHON 未设置 —— 产物将缺少特征注入列，口径与 HTTP 不一致",
-              file=sys.stderr)
 
     if nwarm:
         tw = time.perf_counter()

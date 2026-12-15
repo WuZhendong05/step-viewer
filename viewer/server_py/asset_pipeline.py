@@ -17,9 +17,11 @@ import shutil
 import tempfile
 import time
 
+from cadgen._internal.glb_topology import STEP_TOPOLOGY_SCHEMA_VERSION
+from cadgen._internal.package_freshness import ASSEMBLY_PACKAGE_SCHEMA_VERSION
+
 from . import asset_store as asset_store_mod
 from . import backend as backend_mod
-from . import cache_store
 from . import cadgen_bridge
 from . import object_store as object_store_mod
 from . import scanner
@@ -27,7 +29,13 @@ from . import timing as timing_mod
 
 
 def current_schema_tag() -> str:
-    return cache_store._schema_tag()
+    inline_flag = (
+        "1"
+        if str(os.environ.get("CADGEN_INLINE_ENTITY_IDS", "1")).strip().lower()
+        not in {"0", "false", "no"}
+        else "0"
+    )
+    return f"v{ASSEMBLY_PACKAGE_SCHEMA_VERSION}_t{STEP_TOPOLOGY_SCHEMA_VERSION}_e{inline_flag}"
 
 
 def handoff_dir() -> str:
@@ -289,9 +297,6 @@ def ensure_asset_package(
                     "errorCode": "build_failed",
                     "error": err,
                 }
-
-            if runner is None:
-                backend_mod.maybe_inject_step_entity_ids(step_path)
 
             t_build = time.perf_counter()
             pkg_dir = scanner.render_package_dir(step_path)

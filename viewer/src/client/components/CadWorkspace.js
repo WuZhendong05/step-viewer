@@ -984,9 +984,6 @@ export default function CadWorkspace({
   const viewerServerBackend = String(viewerServerInfo?.backend || "").trim().toLowerCase();
   const [selectedKey, setSelectedKey] = useState("");
   const [fileSheetOpenSectionIds, setFileSheetOpenSectionIds] = useState(null);
-  const [dxfThicknessMm, setDxfThicknessMm] = useState(0);
-  const [dxfBendSettings, setDxfBendSettings] = useState([]);
-  const [dxfViewMode, setDxfViewMode] = useState("2d");
   const [referenceQuery, setReferenceQuery] = useState("");
   const [selectedReferenceIds, setSelectedReferenceIds] = useState([]);
   const [selectedMateIds, setSelectedMateIds] = useState([]);

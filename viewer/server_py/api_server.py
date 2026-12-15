@@ -18,6 +18,7 @@ import argparse
 import concurrent.futures
 import email
 import email.policy
+import hashlib
 import json
 import os
 import re
@@ -38,7 +39,6 @@ if __package__ in (None, ""):
     from server_py import asset_pipeline
     from server_py import asset_store as asset_store_mod
     from server_py import backend as backend_mod
-    from server_py import cache_store
     from server_py import object_store as object_store_mod
     from server_py import server_info as server_info_mod
     from server_py import timing as timing_mod
@@ -47,7 +47,6 @@ else:
     from . import asset_pipeline
     from . import asset_store as asset_store_mod
     from . import backend as backend_mod
-    from . import cache_store
     from . import object_store as object_store_mod
     from . import server_info as server_info_mod
     from . import timing as timing_mod
@@ -57,7 +56,6 @@ DEFAULT_API_PORT = 8420
 DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
 DEFAULT_URL_TIMEOUT = 60
 _URL_CHUNK_BYTES = 64 * 1024
-_URL_HEAD_TIMEOUT = 15
 
 _ASSET_RE = re.compile(r"^/api/v1/assets/([^/]+)$")
 _ASSET_FEATURES_RE = re.compile(r"^/api/v1/assets/([^/]+)/features(?:/([^/]+))?$")
@@ -207,35 +205,11 @@ _URL_USER_AGENT = "cad-viewer-upload-api/1.0"
 
 
 class _UrlFetchError(Exception):
-    """A remote/runtime fetch failure carrying a stable, caller-facing short code.
-
-    Contract: a caller mistake is a 400 raised before the job exists; anything that
-    fails because of the remote end or the network is a job ``failed`` with one of
-    these codes (``url_fetch_timeout``, ``url_http_error``, …).
-    """
+    """A remote/runtime fetch failure carrying a stable, caller-facing short code."""
 
     def __init__(self, code: str, detail: str = "") -> None:
         self.code = code
         super().__init__(f"{code}: {detail}" if detail else code)
-
-
-def _redact_url(url: str) -> str:
-    """Keep scheme/host/path, drop userinfo and query.
-
-    A signed URL's query string IS a credential, and job records are written to
-    ``job.json`` on disk, so the raw value must never be persisted or echoed.
-    """
-    try:
-        parts = urlsplit(str(url or ""))
-    except ValueError:
-        return "<unparseable url>"
-    host = parts.hostname or ""
-    try:
-        if parts.port:
-            host = f"{host}:{parts.port}"
-    except ValueError:
-        pass
-    return f"{parts.scheme}://{host}{parts.path}"
 
 
 def _check_url(url: str) -> str:
@@ -307,7 +281,7 @@ def _download_step(
 
     Opens a single GET request (saving the extra HEAD RTT), checks Content-Length
     on the response headers before reading any body bytes, and enforces the cap
-    while streaming. ``land_downloaded_step`` then moves the temp file into place.
+    while streaming.
     """
     _check_url(url)
     limit = _Ctx.max_upload_bytes
@@ -474,7 +448,7 @@ def _trigger_asset_build(
 ) -> dict:
     """Trigger the viewer server's warm worker pool to build and upload the asset."""
     store = _get_asset_store()
-    schema_tag = cache_store._schema_tag()
+    schema_tag = asset_pipeline.current_schema_tag()
     base = _Ctx.prewarm_url or f"http://{_viewer_authority()}"
     params = [
         ("key", asset_key),
@@ -632,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
             _asset_payload(
                 rec,
                 obj_store,
-                schema_tag=cache_store._schema_tag(),
+                schema_tag=asset_pipeline.current_schema_tag(),
                 status_override=status,
                 verbose=verbose,
             ),
@@ -664,7 +638,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
                 return
         store = _get_asset_store()
-        schema_tag = cache_store._schema_tag()
+        schema_tag = asset_pipeline.current_schema_tag()
         found = store.get_many(keys)
         items: dict[str, dict] = {}
         missing: list[str] = []
@@ -783,7 +757,7 @@ class Handler(BaseHTTPRequestHandler):
             _check_url(source["url"])
 
         store = _get_asset_store()
-        schema_tag = cache_store._schema_tag()
+        schema_tag = asset_pipeline.current_schema_tag()
 
         def _send_asset(code: int, rec: dict, *, dedup: bool, features_url: str = "", error: str = "") -> None:
             body_out = _asset_payload(
@@ -835,7 +809,7 @@ class Handler(BaseHTTPRequestHandler):
             _validate_step(landing_name, step_bytes)
             file_name = backend_mod.normalise_step_name(landing_name)
 
-        asset_key = cache_store.step_bytes_sha256(step_bytes)
+        asset_key = hashlib.sha256(step_bytes).hexdigest()
         if file_sha256 and file_sha256 != asset_key:
             raise ValueError("fileSha256 does not match STEP content")
 
@@ -1047,35 +1021,6 @@ def main(argv=None):
 
     httpd = _HighConcurrencyHTTPServer((args.host, _Ctx.port), Handler)
 
-    def _start_optional_cache_pruner() -> None:
-        raw_gb = os.environ.get("VIEWER_GLB_CACHE_MAX_GB", "").strip()
-        raw_days = os.environ.get("VIEWER_GLB_CACHE_MAX_DAYS", "").strip()
-        if not raw_gb and not raw_days:
-            return
-        try:
-            max_bytes = int(float(raw_gb) * (1024 ** 3)) if raw_gb else None
-        except ValueError:
-            max_bytes = None
-        try:
-            max_days = float(raw_days) if raw_days else None
-        except ValueError:
-            max_days = None
-        if max_bytes is None and max_days is None:
-            return
-
-        def _prune_loop() -> None:
-            while True:
-                try:
-                    cache_store.prune_glb_caches(
-                        upload_root, max_bytes=max_bytes, max_age_days=max_days
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(1800)
-
-        threading.Thread(target=_prune_loop, name="cad-glb-cache-pruner", daemon=True).start()
-
-    _start_optional_cache_pruner()
     print(f"CAD upload API listening on http://{args.host}:{_Ctx.port}/ (auth: off)")
     print(f"  uploads root: {upload_root}")
     print(f"  asset store: {_Ctx.asset_store.describe()}")

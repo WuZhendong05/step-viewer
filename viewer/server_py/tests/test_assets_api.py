@@ -19,7 +19,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from server_py import api_server  # noqa: E402
 from server_py import asset_pipeline  # noqa: E402
 from server_py import asset_store  # noqa: E402
-from server_py import cache_store  # noqa: E402
 from server_py import object_store  # noqa: E402
 from server_py import scanner  # noqa: E402
 
@@ -263,7 +262,7 @@ class AssetsApiTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(set(polled.keys()), {"key", "status", "embedUrl"})
         self.assertEqual(polled["status"], "ready")
-        self.assertTrue(self.obj_store.package_exists(STEP_SHA, cache_store._schema_tag()))
+        self.assertTrue(self.obj_store.package_exists(STEP_SHA, asset_pipeline.current_schema_tag()))
 
         # Verbose mode exposes diagnostic stats when requested
         st_v, verbose_data = self._req("GET", f"/api/v1/assets/{STEP_SHA}?verbose=1")

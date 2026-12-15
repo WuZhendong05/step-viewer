@@ -2,8 +2,7 @@
 
 Serves the /__cad/* contract the client consumes: GET /__cad/server,
 GET /__cad/catalog, GET /__cad/asset, GET /__cad/download, GET /__cad/artifact,
-POST /__cad/artifact (build) and POST /__cad/export, plus the static dist/SPA and
-legacy Referer assets.
+POST /__cad/artifact (build) and POST /__cad/export, plus the static dist/SPA.
 
 Run: python -m server_py.server [--port N] [--host H]
 
@@ -25,7 +24,6 @@ from __future__ import annotations
 import argparse
 import gzip
 import os
-import posixpath
 import re
 import signal
 import sys
@@ -69,17 +67,6 @@ def _strict_decode_uri_component(value: str) -> str:
     return unquote(value)
 
 
-def _sibling_file_ref(source_file_ref: str, relative_file_ref: str) -> str:
-    source = str(source_file_ref or "").replace("\\", "/")
-    relative = re.sub(r"^/+", "", str(relative_file_ref or "").replace("\\", "/"))
-    if not source or not relative:
-        return ""
-    if os.path.isabs(source):
-        return os.path.normpath(os.path.join(os.path.dirname(source), relative))
-    source_dir = posixpath.dirname(source)
-    return posixpath.normpath(posixpath.join("" if source_dir == "." else source_dir, relative))
-
-
 class _Ctx:
     backend = None
     directory_root = ""
@@ -121,9 +108,6 @@ def _is_loopback_host(host: str) -> bool:
 # taskId == uploads/<taskId> directory name, produced by backend._new_task_id().
 _TASK_ID_RE = re.compile(r"^\d{8}_\d{6}_[0-9a-f]{6}$")
 
-# Upper bound for POST bodies (JSON link/upload payloads). Matches the upload
-# API's default; override with VIEWER_LINK_MAX_BODY_BYTES if needed.
-_MAX_LINK_BODY_BYTES = int(os.environ.get("VIEWER_LINK_MAX_BODY_BYTES", 100 * 1024 * 1024))
 _STREAM_CHUNK_BYTES = 64 * 1024
 _IMMUTABLE_COMPONENT_GLB_RE = re.compile(r"[\\/]components[\\/][0-9a-f]{16}\.glb$", re.IGNORECASE)
 _IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
@@ -277,14 +261,10 @@ class Handler(BaseHTTPRequestHandler):
                 catalog = _Ctx.backend.read_catalog(root_dir=root_dir, file_ref=q.get("file", ""))
                 resolved = _Ctx.backend.resolve_root(root_dir)
                 self._send_json(200, _Ctx.backend.artifact_status(q.get("file", ""), resolved, catalog))
-            elif path == "/__cad/test-lab":
-                self._serve_test_lab()
             elif path == "/__cad/asset":
                 self._serve_asset(q, download=False)
             elif path == "/__cad/download":
                 self._serve_asset(q, download=True)
-            elif self._legacy_cad_asset(path, q):
-                pass  # served (or 403) by the legacy Referer-based handler
             else:
                 self._serve_dist(path)
         except backend_mod.ForbiddenAssetError:
@@ -299,13 +279,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._artifact_build(q)
             elif path == "/__cad/asset-ensure":
                 self._asset_ensure(q)
-            elif path == "/__cad/link":
-                payload = self._read_json_body()
-                host = self.headers.get("host") or ""
-                result = backend_mod.create_viewer_link(payload, host=host)
-                self._send_json(200, result)
-            elif path == "/__cad/inject":
-                self._cad_inject(q)
             elif path == "/__cad/export":
                 self._export(q)
             else:
@@ -388,46 +361,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
         return True
 
-    def _request_referer_file_ref(self):
-        value = self.headers.get("referer") or self.headers.get("referrer") or ""
-        if not value:
-            return ""
-        try:
-            ref_url = urlsplit(value if "://" in value else "http://localhost" + value)
-            return (parse_qs(ref_url.query).get("file") or [""])[0].strip()
-        except ValueError:
-            return ""
-
-    def _legacy_cad_asset(self, path: str, q) -> bool:
-        # GET /__cad/<rel>.<ext>: a sibling-of-Referer asset request (relative package
-        # assets like URDF meshes / ../components). Returns True if it handled the
-        # response (served or 403), False to fall through to dist serving.
-        if not path.startswith("/__cad/") or path == "/__cad/asset":
-            return False
-        try:
-            relative_path = _strict_decode_uri_component(path[len("/__cad/"):])
-        except ValueError:
-            return False
-        if not relative_path or not os.path.splitext(relative_path)[1]:
-            return False
-        file_ref = _sibling_file_ref(self._request_referer_file_ref(), relative_path)
-        if not file_ref:
-            return False
-        root_dir = q.get("dir", "")
-        try:
-            candidate = _Ctx.backend.asset_path_for_file_ref(file_ref, root_dir=root_dir)
-        except backend_mod.ForbiddenAssetError:
-            self.send_response(403)
-            self.send_header("content-length", str(len(b"Forbidden")))
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(b"Forbidden")
-            return True
-        if not candidate:
-            return False
-        content_type = _Ctx.backend.content_type_for_path(candidate) or None
-        return self._serve_static_file(candidate, content_type)
-
     def _serve_dist(self, path: str):
         # Static dist + SPA fallback (serve mode). dev mode serves the client via Vite.
         #
@@ -490,31 +423,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
-
-    def _read_json_body(self):
-        # Guard both failure modes of unbounded reads: a negative Content-Length
-        # would make read() block until EOF (thread hung for the life of the
-        # keep-alive connection), and no upper bound lets a single request balloon
-        # memory (JSON + base64 x1.33) and disk. Mirrors api_server._read_body.
-        try:
-            length = int(self.headers.get("content-length") or 0)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Invalid Content-Length") from exc
-        if length < 0:
-            raise ValueError("Invalid Content-Length")
-        if length > _MAX_LINK_BODY_BYTES:
-            raise ValueError(f"Request body exceeds {_MAX_LINK_BODY_BYTES} bytes")
-        raw = self.rfile.read(length) if length else b"{}"
-        import json
-        try:
-            return json.loads(raw.decode("utf-8") or "{}")
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise ValueError(f"Invalid JSON body: {exc}") from exc
-
-    def _serve_test_lab(self):
-        html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_lab.html")
-        if not self._serve_static_file(html_path, "text/html; charset=utf-8"):
-            self._plain(404, "test-lab page not found")
 
     def _serve_asset(self, q, *, download: bool):
         if self.command not in ("GET", "HEAD"):
@@ -664,32 +572,6 @@ class Handler(BaseHTTPRequestHandler):
         else:
             code = 500
         self._send_json(code, res)
-
-    def _cad_inject(self, q):
-        """POST /__cad/inject?task=&file= — ensure the render package for a landed
-        STEP carries the stepEntityId column WITHOUT rebuilding the GLB. Idempotent:
-        the inline column check short-circuits; the legacy pythonocc injector runs
-        only when the column is absent. Requires a feature-recognition sidecar."""
-        task = q.get("task", "")
-        file_ref = q.get("file", "")
-        if not task or not file_ref:
-            self._send_json(400, {"ok": False, "error": "task and file are required"})
-            return
-        root_dir = _resolve_task_dir(task)  # validated against the uploads root
-        step_path = os.path.abspath(os.path.join(root_dir, file_ref.replace("\\", "/").lstrip("/")))
-        if not (backend_mod.scanner.path_is_inside(step_path, root_dir)
-                and os.path.splitext(step_path)[1].lower() in (".step", ".stp")
-                and os.path.isfile(step_path)):
-            self._send_json(404, {"ok": False, "error": "STEP not found in task"})
-            return
-        sidecar = backend_mod.find_features_sidecar(step_path)
-        injected = bool(sidecar) and backend_mod.maybe_inject_step_entity_ids(step_path)
-        self._send_json(200, {
-            "ok": True,
-            "injected": bool(injected),
-            "hasSidecar": bool(sidecar),
-            "sidecar": os.path.basename(sidecar) if sidecar else "",
-        })
 
     def _export(self, q):
         root_dir = self._root_dir(q)

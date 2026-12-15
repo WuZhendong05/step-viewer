@@ -75,13 +75,9 @@ python -c "import OCP, cadgen.step_artifact; print('CAD 环境 OK')"
 | `VIEWER_UPLOAD_ROOT` | 上传根目录（默认 `<项目根>\uploads`；**查看器与 API 必须指向同一目录**）|
 | `VIEWER_CAD_WORKERS` | OCP 常驻工作进程数（默认 `1`；8C/16G 建议设为 `4`）|
 | `VIEWER_PREWARM_WORKERS` | 上传 API 并发预热线程数（默认 `2`；建议与 `VIEWER_CAD_WORKERS` 匹配）|
-| `VIEWER_STEP_DEDUP_CACHE` | 跨任务 SHA256 硬链接去重缓存开关（默认 `1`；设为 `0` 关闭）|
-| `VIEWER_GLB_CACHE_MAX_GB` / `VIEWER_GLB_CACHE_MAX_DAYS` | 可选：上传服务定时按 LRU/天数安全清理可再生 GLB 缓存 |
 | `VIEWER_TIMING_LOG` | 设为 `1` 输出 worker/预热/传输各阶段耗时日志 |
 | `CADGEN_GLB_GZIP_LEVEL` | `.glb.gz` 预压缩级别（默认 `3`；`0` 关闭）|
 | `CADGEN_MESH_PARALLEL` | `cadgen` 面网格化并行开关（在独立 CLI/子进程中自动启用）|
-| `VIEWER_PYTHONOCC_PYTHON` | 可选（仅兜底用）：含 `OCC` 命名空间的 pythonocc 路径。目前 `cadgen` 默认在构建期用纯 OCP **内联注入** `stepEntityId`，仅当读取历史缺失该列的旧 GLB 时才需要兜底脚本 |
-| `VIEWER_NSSM` | 可选：`tools/healthcheck.py` 在 `--carrier service` 模式下的 `nssm.exe` 路径 |
 | `VIEWER_BASE` | 测试脚本的查看器地址（默认 `http://127.0.0.1:3245`）|
 
 ## 6. 启动三件套
@@ -147,14 +143,13 @@ curl http://<本机IP>:8420/api/v1/assets/<key>
 
 | 现象 | 原因与处理 |
 |---|---|
-| **点特征不高亮，且没有任何报错** | 1) 检查特征 JSON 中的 `relatedEntityIds` 是否与当前 STEP 文件匹配；2) 若为历史旧版无 `stepEntityId` 列的 GLB，可配 `VIEWER_PYTHONOCC_PYTHON` 触发 `tools/step_feature_augment.py` 兜底补注或删除 `__cadgen__` 触发新版纯 OCP 重建。诊断见下方「特征高亮排障」 |
+| **点特征不高亮，且没有任何报错** | 1) 检查特征 JSON 中的 `relatedEntityIds` 是否与当前 STEP 文件匹配；2) 检查对应 `featureScope` 是否写入成功；3) 若本地目录缓存为历史旧版无 `stepEntityId` 列的 GLB，删除 `__cadgen__` 触发新版纯 OCP 重建。诊断见下方「特征高亮排障」 |
 | 查看器启动报 `ModuleNotFoundError: No module named 'OCP'` | 用的 Python 不是第 4 节的 CAD 环境；改用 `<CAD_PYTHON>` 启动 |
 | 打开模型报 `Render artifact build failed` | 同上——GLB 构建需要 OCP |
 | `npm start` 报 `Port 3245 is already in use` | Windows 下启动器对 `0.0.0.0`/本机 IP 的端口探测会误判；改用 `python -m server_py.server --host 0.0.0.0 --port 3245` 直启 |
 | 绑了具体 IP 后 `127.0.0.1` 连不通 | 监听地址是具体 IP 时回环不在范围内；绑 `0.0.0.0` 两者都通 |
 | 提交返回 400 `invalid features JSON` | PowerShell 引号问题（见第 7 节）；或 features 字段格式不符 |
-| 提交返回 401 | 没带 / 带错 `Authorization: Bearer <KEY>` |
-| 任务 `landed` 但模型不显示 | 查看器用的 Python 无 OCP，GLB 构建失败；或查看器未启动/端口不对 |
+| 资产一直 `building` 或 `failed` | 查看器用的 Python 无 OCP 导致 GLB 构建失败；或查看器未启动 / OSS 配置不可用 |
 
 ## 10. 特征高亮排障
 
@@ -167,14 +162,9 @@ curl http://<本机IP>:8420/api/v1/assets/<key>
 
 `stepEntityId` 列当前由 `cadgen` 在构建 GLB 时通过纯 OCP 映射通道（`cadgen/_internal/step_entity_ids.py`）**直接内联注入**（`CADGEN_INLINE_ENTITY_IDS=1` 默认开启），无需外部 `pythonocc` 进程即可完成 100% 面级实体编号关联。
 
-仅当加载到缺少 `stepEntityId` 列的**历史旧包**时，`server_py/backend.py::maybe_inject_step_entity_ids()` 才会回退调用 `tools/step_feature_augment.py`（需存在 `<stem>.特征识别.json` 且配置了 `VIEWER_PYTHONOCC_PYTHON`）。
-
-诊断与缓存清理：
+诊断校验：
 
 ```bash
 # 使用 OCP 校验指定目录下 STEP 构建产物是否含 stepEntityId 列及覆盖率
-<CAD_PYTHON> tools/verify_inline_entity_ids.py check uploads/<jobId>
-
-# 安全清理过期/超限的可再生 GLB 缓存（保留 .step/.stp、job.json 与特征 JSON）
-<CAD_PYTHON> tools/prune_cache.py --max-gb 100 --max-days 30 --dry-run
+<CAD_PYTHON> tools/verify_inline_entity_ids.py check <step_dir>
 ```

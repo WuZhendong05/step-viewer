@@ -1,11 +1,6 @@
 import { Children, cloneElement, isValidElement, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/ui/utils";
-import {
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger
-} from "../ui/accordion";
 import { ColorPicker } from "../ui/color-picker";
 import {
   DropdownMenu,
@@ -46,8 +41,6 @@ const FILE_SHEET_CONTROL_TEXT_CLASSES = [
   "[&_[data-slot=color-picker-trigger]]:!text-[11px]"
 ].join(" ");
 
-export const FILE_SHEET_SECTION_TRIGGER_CLASSES = "px-2 py-2 text-sm font-normal text-sidebar-foreground/90";
-export const FILE_SHEET_SECTION_CONTENT_CLASSES = "py-2";
 export const FILE_SHEET_CONTROL_ROW_CLASSES = "space-y-1 px-2";
 export const FILE_SHEET_ROW_STACK_CLASSES = "space-y-3";
 export const FILE_SHEET_SECTION_BODY_CLASSES = `${FILE_SHEET_ROW_STACK_CLASSES} py-2`;
@@ -121,31 +114,6 @@ export const FILE_SHEET_PRECISION_SLIDER_CLASSES = [
   "[&_[data-slot=slider-thumb]]:focus-visible:ring-ring/30"
 ].join(" ");
 
-export function FileSheetSection({
-  value,
-  title,
-  children,
-  className,
-  contentClassName,
-  triggerClassName,
-  triggerProps,
-  ...props
-}) {
-  return (
-    <AccordionItem value={value} className={cn("border-border", className)} {...props}>
-      <AccordionTrigger
-        className={cn(FILE_SHEET_SECTION_TRIGGER_CLASSES, triggerClassName)}
-        {...triggerProps}
-      >
-        {title}
-      </AccordionTrigger>
-      <AccordionContent className={cn(FILE_SHEET_SECTION_CONTENT_CLASSES, contentClassName)}>
-        {children}
-      </AccordionContent>
-    </AccordionItem>
-  );
-}
-
 export function FileSheetSubsection({
   title,
   trailing = null,
@@ -197,26 +165,6 @@ export function FileSheetSubsection({
           {children}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-export function FileSheetItemGroup({ label, children, className }) {
-  // A repeated instance inside one section (settings-ui.md "Repeated item groups"): the
-  // section names the kind, this names the instance. The label sits between a section
-  // header and a row label in weight — full-strength foreground at row size — and binds to
-  // its rows with the tight 4px stacked gap rather than a heading's 12px clearance. Groups
-  // are separated by the section's 16px rhythm with no rule: the next label is the boundary.
-  return (
-    <div className={cn("space-y-1 [&:not(:first-child)]:mt-4", className)} data-file-sheet-item-group="">
-      <div className="flex min-h-4 items-center px-2">
-        <span className="min-w-0 truncate text-[11px] font-medium leading-4 text-sidebar-foreground">
-          {label}
-        </span>
-      </div>
-      <div className={FILE_SHEET_ROW_STACK_CLASSES} data-file-sheet-row-stack="">
-        {children}
-      </div>
     </div>
   );
 }
@@ -836,25 +784,6 @@ export function FileSheetColorPicker({
       swatchClassName={cn("size-3.5", swatchClassName)}
       popoverAlign="end"
       {...props}
-    />
-  );
-}
-
-// Label left, color picker on the control axis.
-export function FileSheetColorRow({ label, value, onChange, disabled = false, className, labelClassName, ariaLabel }) {
-  return (
-    <FileSheetControlRow
-      label={label}
-      trailing={(
-        <FileSheetColorPicker
-          value={value}
-          onChange={onChange}
-          disabled={disabled}
-          aria-label={ariaLabel ?? (typeof label === "string" ? label : undefined)}
-        />
-      )}
-      className={className}
-      labelClassName={labelClassName}
     />
   );
 }

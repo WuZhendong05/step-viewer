@@ -232,13 +232,6 @@ class ApiServerTest(unittest.TestCase):
             api_server._url_landing_name("https://h/download", "", "")
         self.assertEqual(ctx.exception.code, "url_name_unknown")
 
-    def test_redact_url_strips_query_and_userinfo(self):
-        self.assertEqual(
-            api_server._redact_url("https://b.oss-cn-guangzhou.aliyuncs.com/a/b.step?sig=x&e=1"),
-            "https://b.oss-cn-guangzhou.aliyuncs.com/a/b.step")
-        self.assertEqual(api_server._redact_url("http://u:p@host:8080/x.step?t=1"),
-                         "http://host:8080/x.step")
-
     def test_check_url_allows_any_http_or_https_host(self):
         self.assertEqual(
             api_server._check_url(
