@@ -8946,7 +8946,6 @@ export default function CadWorkspace({
                 drawingStrokes={drawingStrokes}
                 handleEnterPreviewMode={handleEnterPreviewMode}
                 handleExitPreviewMode={handleExitPreviewMode}
-                handleScreenshotCopy={handleScreenshotCopy}
                 displayMode={displaySettings.mode}
                 onDisplayModeChange={handleDisplayModeChange}
                 onSelectViewDirection={handleSelectViewDirection}
@@ -8955,8 +8954,6 @@ export default function CadWorkspace({
                 onToggleAlignment={handleToggleAlignment}
                 boundingBoxEnabled={boundingBoxEnabled}
                 onToggleBoundingBox={handleToggleBoundingBox}
-                onExportModelFile={handleExportModelFile}
-                fileAccessBusyKey={fileAccessBusyKey}
               />
 
               {!previewMode && !assetKeyMode && !selectedEntry && !missingFileRef && !fileParamSelectionPending ? (

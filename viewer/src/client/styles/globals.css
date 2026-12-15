@@ -85,40 +85,11 @@
   --sidebar-border: #dce2ec;
   --sidebar-ring: #456387;
 
-  --ui-app-bg: var(--background);
-  --ui-app-gradient: none;
-  --ui-panel: var(--card);
-  --ui-panel-strong: var(--muted);
-  --ui-panel-elevated: var(--popover);
-  --ui-panel-muted: var(--accent);
-  --ui-control-bg: var(--secondary);
-  --ui-control-bg-hover: var(--accent);
   --ui-border: var(--border);
-  --ui-border-strong: var(--ring);
-  --ui-text: var(--foreground);
-  --ui-text-muted: var(--muted-foreground);
-  --ui-text-faint: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
   --ui-accent: var(--primary);
-  --ui-accent-strong: var(--primary);
-  --ui-accent-soft: var(--accent);
-  --ui-accent-ring: color-mix(in oklch, var(--ring) 45%, transparent);
-  --ui-accent-text: var(--accent-foreground);
-  --ui-chip: var(--muted);
-  --ui-chip-text: var(--muted-foreground);
-  --ui-overlay: color-mix(in srgb, var(--foreground) 42%, transparent);
-  --ui-shadow-soft: 0 10px 24px -18px rgb(0 0 0 / 0.32);
-  --ui-shadow-panel: 0 24px 48px -36px rgb(0 0 0 / 0.28);
-  --ui-shadow-dialog: 0 28px 62px -36px rgb(0 0 0 / 0.36);
-  /* Frosted glass over the 3D scene. The tint leans on the active theme's
-   * dominant backdrop color (--cad-scene-backdrop, set by CadWorkspace from
-   * the scene theme; falls back to the chrome background before hydration)
-   * mixed with the SMUI (Nord) tokens, and stays translucent so the scene
-   * reads through the chrome. The heavier blur preserves text contrast. */
   --cad-scene-backdrop: var(--background);
   --ui-glass-blur: 32px;
   --ui-glass-saturation: 1.45;
-  --ui-glass-surface-tint: color-mix(in srgb, var(--cad-scene-backdrop) 60%, var(--sidebar));
-  --ui-glass-popover-tint: color-mix(in srgb, var(--cad-scene-backdrop) 45%, var(--popover));
   --ui-glass-control-tint: color-mix(in srgb, var(--cad-scene-backdrop) 55%, var(--background));
   /* 三层表面分层：
    *   1) 固定壳层（顶栏 / 左侧栏）--ui-chrome-surface: 极淡冷灰白 #f8fafc，与纯白 3D 画布拉开柔和层次
@@ -140,12 +111,6 @@
   --ui-error-text: oklch(0.505 0.213 27.518);
   --ui-success-bg: oklch(0.95 0.052 163.051);
   --ui-success-text: oklch(0.448 0.119 151.328);
-  --ui-code-bg: var(--muted);
-  --ui-code-text: var(--foreground);
-  --ui-status-assembly-bg: var(--ui-warning-bg);
-  --ui-status-assembly-text: var(--ui-warning-text);
-  --ui-status-part-bg: var(--ui-success-bg);
-  --ui-status-part-text: var(--ui-success-text);
   --ui-loading-overlay: color-mix(in srgb, var(--background) 38%, transparent);
   --ui-loading-overlay-strong: color-mix(in srgb, var(--background) 76%, transparent);
   --ui-loading-border: color-mix(in srgb, var(--ui-border) 72%, white 10%);
@@ -272,28 +237,6 @@
       linear-gradient(180deg, color-mix(in srgb, var(--ui-loading-overlay) 72%, transparent) 0%, var(--ui-loading-overlay-strong) 100%);
     -webkit-backdrop-filter: blur(14px) saturate(1.12);
     backdrop-filter: blur(14px) saturate(1.12);
-  }
-
-  .theme-preset-menu-item:not([data-action-hover="true"]) > .theme-preset-menu-row:hover,
-  .theme-preset-menu-item:not([data-action-hover="true"]) > .theme-preset-menu-row[data-highlighted] {
-    background: var(--accent);
-    color: var(--accent-foreground);
-  }
-
-  .theme-preset-menu-item[data-active="true"] > .theme-preset-menu-row {
-    background: var(--sidebar-accent);
-    color: var(--sidebar-accent-foreground);
-    font-weight: 600;
-  }
-
-  .theme-preset-menu-item[data-action-hover="true"]:not([data-active="true"]) > .theme-preset-menu-row {
-    background: transparent !important;
-    color: var(--popover-foreground) !important;
-  }
-
-  .theme-preset-menu-item[data-active="true"] [data-theme-menu-default-badge] {
-    border-color: color-mix(in srgb, var(--sidebar-accent-foreground) 18%, transparent);
-    color: color-mix(in srgb, var(--sidebar-accent-foreground) 68%, transparent);
   }
 
   [data-slot="sidebar-wrapper"][data-sidebar-resizing="true"] [data-slot="sidebar-gap"],

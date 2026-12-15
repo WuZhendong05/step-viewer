@@ -141,7 +141,6 @@ function DesktopFloatingToolBar({
   handleSelectTabToolMode,
   viewerLoading,
   selectedMeshData,
-  selectedDxfData,
   selectedImplicitModel,
   drawingToolOptions,
   drawingTool,
@@ -153,7 +152,6 @@ function DesktopFloatingToolBar({
   canRedoDrawing,
   drawingStrokes,
   handleEnterPreviewMode,
-  handleScreenshotCopy,
   displayMode,
   onDisplayModeChange,
   onSelectViewDirection,
@@ -163,10 +161,7 @@ function DesktopFloatingToolBar({
   onToggleAlignment,
   // 外包围盒 + 尺寸标注（纯几何量，任何模型都适用；见 viewer/boundingBoxGeometry.js）
   boundingBoxEnabled = false,
-  onToggleBoundingBox,
-  selectedEntry,
-  onExportModelFile,
-  fileAccessBusyKey = ""
+  onToggleBoundingBox
 }) {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -368,7 +363,6 @@ function DesktopFloatingToolBar({
                 <DisplayModeDropdown
                   value={displayMode}
                   onValueChange={onDisplayModeChange}
-                  variant="dock"
                   contentAlign="center"
                   contentSide="top"
                   contentSideOffset={10}
@@ -391,7 +385,6 @@ function DesktopFloatingToolBar({
               <ViewDirectionDropdown
                 onSelectView={onSelectViewDirection}
                 disabled={captureDisabled}
-                variant="dock"
                 contentAlign="center"
                 contentSide="top"
                 contentSideOffset={10}
@@ -529,7 +522,6 @@ export default function FloatingToolBar({
 
   return (
     <DesktopFloatingToolBar
-      selectedEntry={selectedEntry}
       previewMode={previewMode}
       toolbarHidden={toolbarHidden}
       onToolbarEnter={onToolbarEnter}

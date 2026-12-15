@@ -4,8 +4,7 @@ import {
   DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger
+  DropdownMenuRadioItem
 } from "@/components/ui/dropdown-menu";
 import {
   DISPLAY_MODE_OPTIONS,
@@ -34,7 +33,6 @@ const DISPLAY_MODE_SHORT_DESC = Object.freeze({
 export function DisplayModeDropdown({
   value,
   onValueChange,
-  variant = "dock",
   triggerClassName = "",
   iconClassName = "size-[17px]",
   contentAlign = "center",
@@ -47,35 +45,18 @@ export function DisplayModeDropdown({
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      {variant === "dock" ? (
-        <DockDropdownTrigger
-          label={current.label}
-          tooltip={`切换显示模式（当前：${current.label}）`}
-          hasDropdown
-          menuOpen={menuOpen}
-          className={triggerClassName}
-          onPointerDown={(event) => {
-            event.stopPropagation();
-          }}
-        >
-          <ModeIcon className={iconClassName} strokeWidth={2} aria-hidden="true" />
-        </DockDropdownTrigger>
-      ) : (
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={`显示模式：${current.label}`}
-            title={`显示模式：${current.label}`}
-            className={triggerClassName}
-            onPointerDown={(event) => {
-              event.stopPropagation();
-            }}
-          >
-            <ModeIcon className={iconClassName} strokeWidth={2} aria-hidden="true" />
-            <span className="sr-only">{`显示模式：${current.label}`}</span>
-          </button>
-        </DropdownMenuTrigger>
-      )}
+      <DockDropdownTrigger
+        label={current.label}
+        tooltip={`切换显示模式（当前：${current.label}）`}
+        hasDropdown
+        menuOpen={menuOpen}
+        className={triggerClassName}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+        }}
+      >
+        <ModeIcon className={iconClassName} strokeWidth={2} aria-hidden="true" />
+      </DockDropdownTrigger>
       <DropdownMenuContent
         align={contentAlign}
         side={contentSide}

@@ -50,7 +50,7 @@ export function ToolbarButton({
   );
 }
 
-export const DockButtonFace = React.forwardRef(function DockButtonFace(
+const DockButtonFace = React.forwardRef(function DockButtonFace(
   {
     label,
     active = false,
@@ -208,38 +208,6 @@ export function DockDropdownTrigger({
         tooltipText={tooltipText}
         shortcut={shortcut}
       />
-    </Tooltip>
-  );
-}
-
-export function ToolbarTextButton({
-  label,
-  active = false,
-  tooltipSide = "top",
-  className,
-  children,
-  ...props
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant={active ? "secondary" : "ghost"}
-          size="sm"
-          className={cn(
-            "min-h-9 flex-1 touch-manipulation rounded-[5px] px-3 text-xs shadow-none",
-            className
-          )}
-          aria-label={label}
-          {...props}
-        >
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side={tooltipSide} sideOffset={8} className={DOCK_TOOLTIP_CLASS}>
-        {label}
-      </TooltipContent>
     </Tooltip>
   );
 }

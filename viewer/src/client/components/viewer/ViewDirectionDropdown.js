@@ -5,8 +5,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
+  DropdownMenuSeparator
 } from "@/components/ui/dropdown-menu";
 import {
   DockDropdownTrigger,
@@ -32,7 +31,6 @@ const ORTHO_VIEW_OPTIONS = [
 export function ViewDirectionDropdown({
   disabled = false,
   onSelectView,
-  variant = "dock",
   triggerClassName = "",
   iconClassName = "size-[17px]",
   contentAlign = "center",
@@ -43,37 +41,19 @@ export function ViewDirectionDropdown({
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      {variant === "dock" ? (
-        <DockDropdownTrigger
-          label="视图"
-          tooltip="切换标准正交 / 等轴测视角"
-          hasDropdown
-          disabled={disabled}
-          menuOpen={menuOpen}
-          className={triggerClassName}
-          onPointerDown={(event) => {
-            event.stopPropagation();
-          }}
-        >
-          <ViewDirectionCubeIcon className={iconClassName} strokeWidth={2} />
-        </DockDropdownTrigger>
-      ) : (
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label="切换视图"
-            title="切换视图"
-            className={triggerClassName}
-            disabled={disabled}
-            onPointerDown={(event) => {
-              event.stopPropagation();
-            }}
-          >
-            <ViewDirectionCubeIcon className={iconClassName} strokeWidth={2} />
-            <span className="sr-only">切换视图</span>
-          </button>
-        </DropdownMenuTrigger>
-      )}
+      <DockDropdownTrigger
+        label="视图"
+        tooltip="切换标准正交 / 等轴测视角"
+        hasDropdown
+        disabled={disabled}
+        menuOpen={menuOpen}
+        className={triggerClassName}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+        }}
+      >
+        <ViewDirectionCubeIcon className={iconClassName} strokeWidth={2} />
+      </DockDropdownTrigger>
       <DropdownMenuContent
         align={contentAlign}
         side={contentSide}
