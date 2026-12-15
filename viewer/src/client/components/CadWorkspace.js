@@ -18,7 +18,7 @@ import CadRenderPane from "./workbench/CadRenderPane";
 import FileViewerSidebar from "./workbench/FileViewerSidebar";
 import {
   buildDisplaySettingsTab
-} from "./workbench/ThemeSettingsPopover";
+} from "./workbench/DisplaySettingsTab";
 import { DXF_PREVIEW_REFERENCE_THICKNESS_MM } from "cadjs/lib/dxf/previewGlb";
 import { extractOrderedDxfBendLines } from "cadjs/lib/dxf/buildPreviewMesh";
 import {
@@ -8441,10 +8441,8 @@ export default function CadWorkspace({
   // gating it a second time here only creates a place for the two to disagree.
   const renderDisplaySettings = displaySettings;
   const themeTabs = [
-    // One tab for everything about how this file is drawn right now: display
-    // mode, plus the section-plane and exploded-view transforms. All three are
-    // per-file session state. The theme is global, not file-specific —
-    // it lives in the navbar-triggered theme editor (ThemeEditorPanel).
+    // One tab for per-file display controls: display mode, section plane,
+    // and exploded view.
     supportsDisplayModes
       ? buildDisplaySettingsTab({
           displaySettings,
