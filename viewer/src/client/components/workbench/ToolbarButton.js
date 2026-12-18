@@ -71,7 +71,7 @@ const DockButtonFace = React.forwardRef(function DockButtonFace(
       disabled={disabled}
       data-active={active ? "true" : "false"}
       className={cn(
-        "group relative inline-flex h-12 min-w-[52px] shrink-0 flex-col items-center justify-center gap-[3px] rounded-[5px] border border-transparent px-2 py-[5px] text-sidebar-foreground/75 shadow-none transition-colors select-none",
+        "group relative inline-flex h-[42px] min-w-[46px] shrink-0 flex-col items-center justify-center gap-[2.5px] rounded-[5px] border border-transparent px-[7px] py-1 text-sidebar-foreground/75 shadow-none transition-colors select-none",
         "hover:bg-sidebar-accent hover:text-sidebar-foreground",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
         "disabled:pointer-events-none disabled:opacity-40",
@@ -81,10 +81,10 @@ const DockButtonFace = React.forwardRef(function DockButtonFace(
       )}
       {...props}
     >
-      <span className="relative inline-flex h-[18px] items-center justify-center">
+      <span className="relative inline-flex h-4 items-center justify-center">
         {children}
         {badge ? (
-          <span className="absolute -right-2 -top-1.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-bold leading-none text-white">
+          <span className="absolute -right-2 -top-1.5 flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-sky-500 px-1 text-[8.5px] font-bold leading-none text-white">
             {badge}
           </span>
         ) : null}
@@ -96,12 +96,12 @@ const DockButtonFace = React.forwardRef(function DockButtonFace(
         ) : null}
       </span>
       <span className="inline-flex items-center gap-0.5 leading-none">
-        <span className="whitespace-nowrap text-[11px] leading-[1.15] tracking-[0.01em] group-data-[active=true]:font-semibold group-data-[state=open]:font-semibold">
+        <span className="whitespace-nowrap text-[10.5px] leading-[1.12] tracking-[0.01em] group-data-[active=true]:font-semibold group-data-[state=open]:font-semibold">
           {label}
         </span>
         {hasDropdown ? (
           <ChevronUp
-            className="size-2.5 opacity-65 transition-transform duration-150 group-data-[state=open]:rotate-180"
+            className="size-[9.5px] opacity-65 transition-transform duration-150 group-data-[state=open]:rotate-180"
             strokeWidth={2.5}
             aria-hidden="true"
           />

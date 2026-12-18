@@ -162,7 +162,7 @@ import {
   THEME_FLOOR_MODES
 } from "cadjs/lib/themeSettings";
 import ViewPlaneControl from "./viewer/ViewPlaneControl";
-import AxesIndicator, { AlignmentAxesIndicator } from "./viewer/AxesIndicator";
+import { AlignmentAxesIndicator } from "./viewer/AxesIndicator";
 import BoundingBoxOverlay from "./viewer/BoundingBoxOverlay";
 import {
   boundingBoxOverlayEqual,
@@ -254,7 +254,7 @@ const CAMERA_TRANSITION_EASING = Object.freeze({
 const AUTO_ZOOM_PADDING = DEFAULT_AUTO_ZOOM_PADDING;
 const CAD_COORDINATE_SYSTEM = "cad-z-up-v1";
 const ROBOT_COORDINATE_SYSTEM = "cad-z-up-robot-framing-v2";
-const VIEW_PLANE_CONTROL_SIZE = "8.25rem";
+const VIEW_PLANE_CONTROL_SIZE = "9.75rem";
 const ZOOM_CONTROL_MIN_PERCENT = 10;
 const ZOOM_CONTROL_MAX_PERCENT = 800;
 const CAD_EDGE_OPACITY = 0.84;
@@ -1934,7 +1934,6 @@ const CadViewer = forwardRef(function CadViewer({
   showViewPlane = true,
   viewPlaneOffsetRight = 16,
   viewPlaneOffsetTop = 16,
-  viewPlaneOffsetLeft = 54,
   viewPlaneVerticalCenter = false,
   viewPlaneHeader = null,
   compactViewPlane = false,
@@ -6035,20 +6034,8 @@ const CadViewer = forwardRef(function CadViewer({
         onViewCubeDrag={handleViewCubeDrag}
         onViewCubeNavigate={handleViewCubeNavigate}
       />
-      <AxesIndicator
-        showAxes={showViewPlane && !planMode}
-        previewMode={previewMode}
-        isLoading={isLoading}
-        hasContent={Boolean(viewportContent)}
-        viewPlaneOrientation={viewPlaneOrientation}
-        viewPlaneOffsetLeft={viewPlaneOffsetLeft}
-        // 指示器锚在容器左下角，容器边长 96 → 120 会让可见中心各移 12px，
-        // 所以偏移量从 66 收到 54，把三角架留在原来的位置。
-        viewPlaneOffsetBottom={54}
-        compact={compactViewPlane}
-      />
-      {/* 第二个坐标系：贴在零件包围盒顶面中心，方向 = 摆正坐标系；
-          左下角那个保持世界坐标系不动（用户决策 1）。 */}
+      {/* 世界 X/Y/Z 坐标系已按方案 A1 融合进右上角 ViewPlaneControl；
+          此处仅保留贴在零件包围盒顶面中心的摆正坐标系（X′/Y′/Z′）。 */}
       <AlignmentAxesIndicator
         indicator={alignmentIndicator}
         compact={compactViewPlane}

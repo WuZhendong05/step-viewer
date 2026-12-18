@@ -34,7 +34,7 @@ export function DisplayModeDropdown({
   value,
   onValueChange,
   triggerClassName = "",
-  iconClassName = "size-[17px]",
+  iconClassName = "size-4",
   contentAlign = "center",
   contentSide = "top",
   contentSideOffset = 10

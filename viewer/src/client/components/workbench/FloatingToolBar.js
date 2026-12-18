@@ -41,7 +41,7 @@ import { ViewDirectionDropdown } from "../viewer/ViewDirectionDropdown";
 import { BoundingBoxIcon, PartAlignmentIcon } from "../viewer/CadToolbarIcons";
 
 const PREVIEW_TOOLBAR_HIDE_DELAY_MS = 2500;
-const DOCK_SEPARATOR_CLASS = "mx-1 h-[30px] w-px shrink-0 bg-sidebar-foreground/12";
+const DOCK_SEPARATOR_CLASS = "mx-[3px] h-[25px] w-px shrink-0 bg-sidebar-foreground/12";
 
 // In orbit/preview mode the toolbar stays available but auto-hides: it appears
 // on any cursor activity and fades out after a short idle delay (and never
@@ -202,9 +202,9 @@ function DesktopFloatingToolBar({
       aria-pressed={animationPlaying}
     >
       {animationPlaying ? (
-        <Pause className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+        <Pause className="size-4" strokeWidth={2} aria-hidden="true" />
       ) : (
-        <Play className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+        <Play className="size-4" strokeWidth={2} aria-hidden="true" />
       )}
     </DockButton>
   ) : null;
@@ -212,7 +212,7 @@ function DesktopFloatingToolBar({
   // A drawing's own 2D/3D switcher sits in a matching pill to the left of the main dock.
   const drawingViewToolbar = drawingViewToggle ? (
     <div
-      className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit items-center gap-[3px] px-1.5 py-[5px] ${DOCK_SURFACE_CLASS}`}
+      className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit items-center gap-0.5 px-[5px] py-1 ${DOCK_SURFACE_CLASS}`}
       onPointerEnter={onToolbarEnter}
       onPointerLeave={onToolbarLeave}
     >
@@ -222,7 +222,7 @@ function DesktopFloatingToolBar({
         active={drawingViewMode === "2d"}
         onClick={() => onDrawingViewModeChange?.("2d")}
       >
-        <span className="text-sm font-semibold leading-none">2D</span>
+        <span className="text-[13px] font-semibold leading-none">2D</span>
       </DockButton>
       <DockButton
         label="3D 视图"
@@ -230,7 +230,7 @@ function DesktopFloatingToolBar({
         active={drawingViewMode !== "2d"}
         onClick={() => onDrawingViewModeChange?.("3d")}
       >
-        <span className="text-sm font-semibold leading-none">3D</span>
+        <span className="text-[13px] font-semibold leading-none">3D</span>
       </DockButton>
     </div>
   ) : null;
@@ -304,7 +304,7 @@ function DesktopFloatingToolBar({
             <div
               role="toolbar"
               aria-label="模型工具栏"
-              className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit max-w-full items-center gap-[3px] self-center px-1.5 py-[5px] ${DOCK_SURFACE_CLASS}`}
+              className={`${toolbarHidden ? "pointer-events-none" : "pointer-events-auto"} inline-flex w-fit max-w-full items-center gap-0.5 self-center px-[5px] py-1 ${DOCK_SURFACE_CLASS}`}
               onPointerEnter={onToolbarEnter}
               onPointerLeave={onToolbarLeave}
             >
@@ -320,7 +320,7 @@ function DesktopFloatingToolBar({
                       disabled={selectDisabled}
                       aria-pressed={referenceSelectionDeferred ? false : selectionToolActive}
                     >
-                      <MousePointer2 className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                      <MousePointer2 className="size-4" strokeWidth={2} aria-hidden="true" />
                     </DockButton>
                   ) : null}
 
@@ -335,7 +335,7 @@ function DesktopFloatingToolBar({
                       disabled={captureDisabled}
                       aria-pressed={measureToolActive}
                     >
-                      <Ruler className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                      <Ruler className="size-4" strokeWidth={2} aria-hidden="true" />
                     </DockButton>
                   ) : null}
 
@@ -350,7 +350,7 @@ function DesktopFloatingToolBar({
                       disabled={posePickerDisabled}
                       aria-pressed={urdfPosePickerActive}
                     >
-                      <Crosshair className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                      <Crosshair className="size-4" strokeWidth={2} aria-hidden="true" />
                     </DockButton>
                   ) : null}
 
@@ -376,7 +376,7 @@ function DesktopFloatingToolBar({
                 aria-pressed={boundingBoxEnabled}
                 onClick={() => onToggleBoundingBox?.(!boundingBoxEnabled)}
               >
-                <BoundingBoxIcon className="size-[17px]" strokeWidth={2} />
+                <BoundingBoxIcon className="size-4" strokeWidth={2} />
               </DockButton>
 
               <span className={DOCK_SEPARATOR_CLASS} aria-hidden="true" />
@@ -396,7 +396,7 @@ function DesktopFloatingToolBar({
                 disabled={captureDisabled || !zoomControlsVisible}
                 onClick={() => onZoomReset?.()}
               >
-                <RotateCcw className="size-[17px]" strokeWidth={2} aria-hidden="true" />
+                <RotateCcw className="size-4" strokeWidth={2} aria-hidden="true" />
               </DockButton>
 
               {/* 摆正 / 复位：圆件（无主加工方向）置灰保留并给出解释性提示 */}
@@ -408,7 +408,7 @@ function DesktopFloatingToolBar({
                 aria-pressed={alignmentEnabled}
                 onClick={() => onToggleAlignment?.(!alignmentEnabled)}
               >
-                <PartAlignmentIcon className="size-[17px]" strokeWidth={2} />
+                <PartAlignmentIcon className="size-4" strokeWidth={2} />
               </DockButton>
 
               <span className={DOCK_SEPARATOR_CLASS} aria-hidden="true" />
@@ -425,7 +425,7 @@ function DesktopFloatingToolBar({
                     event.stopPropagation();
                   }}
                 >
-                  <Ellipsis className="size-[17px]" strokeWidth={2.2} aria-hidden="true" />
+                  <Ellipsis className="size-4" strokeWidth={2.2} aria-hidden="true" />
                 </DockDropdownTrigger>
                 <DropdownMenuContent
                   align="end"

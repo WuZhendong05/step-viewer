@@ -19,12 +19,50 @@ const ORIENTATION_FALLBACK = Object.freeze({
   z: [0, 0, 1]
 });
 
-const VIEW_CUBE_SIZE = "5.75rem";
+const VIEW_CUBE_SIZE = "7rem";
+const VIEW_CUBE_VIEW_BOX = "-14 -14 128 128";
 const VIEW_CUBE_REST_OPACITY = 0.88;
 const VIEW_CUBE_HOVER_OPACITY = 1;
 const CHAMFER_RATIO = 0.72;
-const VIEW_CUBE_PROJECT_SCALE = 22.5;
+const VIEW_CUBE_PROJECT_SCALE = 21;
 const VIEW_CUBE_PROJECT_CENTER = Object.freeze({ x: 50, y: 50 });
+
+// World X/Y/Z axes integrated around the cube's (-1,-1,-1) outer edges
+// (scheme A1: edge-cradle triad fused into the ViewCube).
+const CRADLE_ORIGIN_OFFSET = -1.16;
+const CRADLE_TIP_POS = 1.62;
+const CRADLE_LABEL_POS = 2.02;
+const AXIS_COLORS = Object.freeze({
+  x: "var(--ui-axis-x, #dc2626)",
+  y: "var(--ui-axis-y, #16a34a)",
+  z: "var(--ui-axis-z, #2563eb)"
+});
+const CRADLE_AXIS_DEFS = Object.freeze([
+  {
+    id: "x",
+    label: "X",
+    title: "X 轴（切换右视图）",
+    direction: [1, 0, 0],
+    tip3d: [CRADLE_TIP_POS, CRADLE_ORIGIN_OFFSET, CRADLE_ORIGIN_OFFSET],
+    label3d: [CRADLE_LABEL_POS, CRADLE_ORIGIN_OFFSET, CRADLE_ORIGIN_OFFSET]
+  },
+  {
+    id: "y",
+    label: "Y",
+    title: "Y 轴（切换后视图）",
+    direction: [0, 1, 0],
+    tip3d: [CRADLE_ORIGIN_OFFSET, CRADLE_TIP_POS, CRADLE_ORIGIN_OFFSET],
+    label3d: [CRADLE_ORIGIN_OFFSET, CRADLE_LABEL_POS, CRADLE_ORIGIN_OFFSET]
+  },
+  {
+    id: "z",
+    label: "Z",
+    title: "Z 轴（切换俯视图）",
+    direction: [0, 0, 1],
+    tip3d: [CRADLE_ORIGIN_OFFSET, CRADLE_ORIGIN_OFFSET, CRADLE_TIP_POS],
+    label3d: [CRADLE_ORIGIN_OFFSET, CRADLE_ORIGIN_OFFSET, CRADLE_LABEL_POS]
+  }
+]);
 
 // World-space directions for the cube's orthographic face views. +Z is "up"
 // (WORLD_UP); -Y faces the camera at rest, +X is to the right. These ids are
@@ -114,10 +152,10 @@ const CUBE_CORNERS = [
 // Clicking computes the rotated view direction at click time and navigates to
 // it, so each arrow lands exactly on the adjacent orthographic/axonometric view.
 const NAV_ARROWS = Object.freeze([
-  { id: "nav-up", cx: 50, cy: 7, title: "向上旋转视图", chevron: "M46.5 9.5 L50 5.5 L53.5 9.5", direction: "up" },
-  { id: "nav-down", cx: 50, cy: 93, title: "向下旋转视图", chevron: "M46.5 90.5 L50 94.5 L53.5 90.5", direction: "down" },
-  { id: "nav-left", cx: 8, cy: 50, title: "向左旋转视图", chevron: "M9.5 46.5 L5.5 50 L9.5 53.5", direction: "left" },
-  { id: "nav-right", cx: 92, cy: 50, title: "向右旋转视图", chevron: "M90.5 46.5 L94.5 50 L90.5 53.5", direction: "right" }
+  { id: "nav-up", cx: 50, cy: 4, title: "向上旋转视图", chevron: "M46.5 6.5 L50 2.5 L53.5 6.5", direction: "up" },
+  { id: "nav-down", cx: 50, cy: 96, title: "向下旋转视图", chevron: "M46.5 93.5 L50 97.5 L53.5 93.5", direction: "down" },
+  { id: "nav-left", cx: 4, cy: 50, title: "向左旋转视图", chevron: "M6.5 46.5 L2.5 50 L6.5 53.5", direction: "left" },
+  { id: "nav-right", cx: 96, cy: 50, title: "向右旋转视图", chevron: "M93.5 46.5 L97.5 50 L93.5 53.5", direction: "right" }
 ]);
 
 function normalizeCssLength(value, fallback = "") {
@@ -353,6 +391,52 @@ function buildChamferFacets(orientation) {
   }
 
   return facets.sort((a, b) => a.depth - b.depth);
+}
+
+/**
+ * Project the world X/Y/Z triad hugging the cube's (-1,-1,-1) outer edges.
+ * Axes behind the cube are drawn in the back layer (for clear protruding tips)
+ * plus a subtle dashed x-ray guide on top; front axes sit cleanly above the die.
+ */
+function buildCradleAxes(orientation) {
+  const origin = projectPoint(orientation, [
+    CRADLE_ORIGIN_OFFSET,
+    CRADLE_ORIGIN_OFFSET,
+    CRADLE_ORIGIN_OFFSET
+  ]);
+
+  const axes = CRADLE_AXIS_DEFS.map((axisDef) => {
+    const tip = projectPoint(orientation, axisDef.tip3d);
+    const labelPt = projectPoint(orientation, axisDef.label3d);
+    const dx = tip.x - origin.x;
+    const dy = tip.y - origin.y;
+    const length = Math.hypot(dx, dy);
+    const ux = length > 1e-3 ? dx / length : 0;
+    const uy = length > 1e-3 ? dy / length : 0;
+    const headLength = Math.min(5.4, length * 0.42);
+    const shaftEnd = {
+      x: tip.x - ux * (headLength * 0.72),
+      y: tip.y - uy * (headLength * 0.72)
+    };
+    const midDepth = (origin.depth + tip.depth) * 0.5;
+    return {
+      ...axisDef,
+      nodeId: `axis:${axisDef.id}`,
+      color: AXIS_COLORS[axisDef.id],
+      origin,
+      tip,
+      shaftEnd,
+      labelPt,
+      ux,
+      uy,
+      length,
+      headLength,
+      midDepth,
+      inFront: midDepth >= -0.05
+    };
+  }).sort((a, b) => a.midDepth - b.midDepth);
+
+  return { origin, axes };
 }
 
 function facetFillColor(facet, active, hovered) {
@@ -597,9 +681,12 @@ export default function ViewPlaneControl({
   }
 
   // --- Dynamic 3D Chamfered ViewCube ---------------------------------------
-  // Project all visible faces, 45° bevel edges, and corner triangles through
-  // the live camera orientation into a 100x100 viewBox.
+  // Project all visible faces, 45° bevel edges, corner triangles, and the
+  // integrated world X/Y/Z axes through the live camera orientation.
   const visibleFacets = buildChamferFacets(orientation);
+  const cradleTriad = buildCradleAxes(orientation);
+  const backAxes = cradleTriad.axes.filter((axis) => !axis.inFront);
+  const frontAxes = cradleTriad.axes.filter((axis) => axis.inFront);
   const highlightedElementId = closestViewElementId(
     orientation,
     visibleFacets.map((facet) => ({ id: facet.id, direction: facet.direction })),
@@ -669,6 +756,99 @@ export default function ViewPlaneControl({
     || visibleFacets.find((facet) => facet.id === highlightedElementId)
     || null;
 
+  const renderCradleAxis = (axis, { xray = false } = {}) => {
+    const active = hoveredNodeId === axis.nodeId;
+    const opacity = xray ? 0.24 : (active ? 1 : (axis.inFront ? 0.94 : 0.7));
+    const strokeWidth = xray ? 0.95 : (active ? 1.65 : 1.25);
+    const wing = active ? 2.15 : 1.8;
+    const bx = axis.tip.x - axis.ux * axis.headLength;
+    const by = axis.tip.y - axis.uy * axis.headLength;
+    const nx = -axis.uy;
+    const ny = axis.ux;
+    const arrowPoints = `${axis.tip.x.toFixed(2)},${axis.tip.y.toFixed(2)} ${(bx + nx * wing).toFixed(2)},${(by + ny * wing).toFixed(2)} ${(bx - nx * wing).toFixed(2)},${(by - ny * wing).toFixed(2)}`;
+    const labelX = axis.length > 4 ? axis.labelPt.x : axis.origin.x;
+    const labelY = axis.length > 4 ? axis.labelPt.y : axis.origin.y;
+
+    return (
+      <g
+        key={`${axis.nodeId}:${xray ? "xray" : "solid"}`}
+        role={xray ? undefined : "button"}
+        tabIndex={xray ? undefined : 0}
+        aria-label={xray ? undefined : axis.title}
+        aria-hidden={xray ? "true" : undefined}
+        className={xray ? "pointer-events-none" : "group cursor-pointer outline-none focus:outline-none"}
+        onPointerEnter={xray ? undefined : () => setHoveredNodeId(axis.nodeId)}
+        onPointerMove={xray ? undefined : () => setHoveredNodeId(axis.nodeId)}
+        onPointerLeave={xray ? undefined : () => setHoveredNodeId((current) => (current === axis.nodeId ? "" : current))}
+        onMouseEnter={xray ? undefined : () => setHoveredNodeId(axis.nodeId)}
+        onMouseMove={xray ? undefined : () => setHoveredNodeId(axis.nodeId)}
+        onMouseLeave={xray ? undefined : () => setHoveredNodeId((current) => (current === axis.nodeId ? "" : current))}
+        onFocus={xray ? undefined : (event) => {
+          if (event.currentTarget.matches?.(":focus-visible")) {
+            setHoveredNodeId(axis.nodeId);
+          }
+        }}
+        onBlur={xray ? undefined : () => setHoveredNodeId((current) => (current === axis.nodeId ? "" : current))}
+        onClick={xray ? undefined : (event) => {
+          event.stopPropagation();
+          activateFace(axis.id);
+        }}
+        onKeyDown={xray ? undefined : (event) => {
+          if (event.key !== "Enter" && event.key !== " ") {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          activateFace(axis.id);
+        }}
+      >
+        {axis.length > 2.5 ? (
+          <line
+            x1={axis.origin.x.toFixed(2)}
+            y1={axis.origin.y.toFixed(2)}
+            x2={axis.shaftEnd.x.toFixed(2)}
+            y2={axis.shaftEnd.y.toFixed(2)}
+            stroke={axis.color}
+            strokeOpacity={opacity}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeDasharray={xray ? "2 2" : undefined}
+            style={{ transition: "stroke-width 120ms ease-out, stroke-opacity 120ms ease-out" }}
+          />
+        ) : null}
+        {axis.length > 4 && !xray ? (
+          <polygon
+            points={arrowPoints}
+            fill={axis.color}
+            fillOpacity={opacity}
+            stroke="none"
+            style={{ transition: "fill-opacity 120ms ease-out" }}
+          />
+        ) : null}
+        {!xray || axis.length > 3 ? (
+          <text
+            x={labelX.toFixed(2)}
+            y={labelY.toFixed(2)}
+            textAnchor="middle"
+            dominantBaseline="central"
+            className="select-none font-bold"
+            fill={axis.color}
+            fillOpacity={xray ? 0.34 : (active ? 1 : (axis.inFront ? 0.96 : 0.76))}
+            fontSize={active ? 10 : 9.2}
+            stroke={seamStroke}
+            strokeWidth={2.4}
+            paintOrder="stroke"
+            strokeLinejoin="round"
+            pointerEvents="none"
+            aria-hidden="true"
+          >
+            {axis.label}
+          </text>
+        ) : null}
+      </g>
+    );
+  };
+
   return (
     <div
       className="pointer-events-none absolute z-30 flex flex-col items-end gap-1"
@@ -697,8 +877,23 @@ export default function ViewPlaneControl({
         }}
         {...dragHandlers}
       >
-        <svg className="absolute inset-0 h-full w-full overflow-visible outline-none has-[:focus-visible]:outline-solid has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-ring/70" viewBox="0 0 100 100" role="group" aria-label={viewPlaneLabel}>
-          {/* Chamfered die facets (faces, 45° edge bevels, corner triangles), far to near */}
+        <svg className="absolute inset-0 h-full w-full overflow-visible outline-none has-[:focus-visible]:outline-solid has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-ring/70" viewBox={VIEW_CUBE_VIEW_BOX} role="group" aria-label={viewPlaneLabel}>
+          {/* Layer 1: world axes behind the cube (protruding tips stay solid & crisp) */}
+          {backAxes.map((axis) => renderCradleAxis(axis, { xray: false }))}
+          {cradleTriad.origin.depth < 0 ? (
+            <circle
+              cx={cradleTriad.origin.x.toFixed(2)}
+              cy={cradleTriad.origin.y.toFixed(2)}
+              r="1.7"
+              fill="var(--sidebar-foreground)"
+              fillOpacity="0.62"
+              stroke="none"
+              pointerEvents="none"
+              aria-hidden="true"
+            />
+          ) : null}
+
+          {/* Layer 2: Chamfered die facets (faces, 45° edge bevels, corner triangles), far to near */}
           {visibleFacets.map((facet) => {
             const active = highlightedElementId === facet.id;
             const hoveredFacet = hoveredNodeId === facet.id;
@@ -783,6 +978,20 @@ export default function ViewPlaneControl({
               aria-hidden="true"
             />
           ) : null}
+
+          {/* Layer 3: dashed x-ray guide for rear axes + solid front world axes */}
+          {backAxes.map((axis) => renderCradleAxis(axis, { xray: true }))}
+          {frontAxes.map((axis) => renderCradleAxis(axis, { xray: false }))}
+          <circle
+            cx={cradleTriad.origin.x.toFixed(2)}
+            cy={cradleTriad.origin.y.toFixed(2)}
+            r="1.7"
+            fill="var(--sidebar-foreground)"
+            fillOpacity={cradleTriad.origin.depth >= -0.05 ? 0.84 : 0.26}
+            stroke="none"
+            pointerEvents="none"
+            aria-hidden="true"
+          />
 
           {/* Navigation arrows around the cube: rotate the camera 90° to the
               adjacent view. Left/right orbit around world-up (azimuth); up/down

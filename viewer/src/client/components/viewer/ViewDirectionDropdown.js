@@ -32,7 +32,7 @@ export function ViewDirectionDropdown({
   disabled = false,
   onSelectView,
   triggerClassName = "",
-  iconClassName = "size-[17px]",
+  iconClassName = "size-4",
   contentAlign = "center",
   contentSide = "top",
   contentSideOffset = 10

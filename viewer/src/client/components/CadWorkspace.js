@@ -8405,7 +8405,7 @@ export default function CadWorkspace({
     left: fileSheetOpen ? Math.max(activeSidebarWidth, activeSheetWidth) : activeSidebarWidth
   };
   const floatingCadToolbarPosition = {
-    bottom: "5%",
+    bottom: "18px",
     left: "50%",
     transform: "translateX(-50%)"
   };
@@ -8485,8 +8485,7 @@ export default function CadWorkspace({
           referenceSelectionPending={referenceSelectionPending}
           referenceSelectionUnavailable={referenceSelectionUnavailable}
           referenceSelectionDeferred={selectedTopologyDeferredByCost}
-          viewPlaneOffsetRight={viewportFrameInsets.right + 80}
-          viewPlaneOffsetLeft={fileSheetOpen ? activeSheetWidth + 54 : 54}
+          viewPlaneOffsetRight={viewportFrameInsets.right + 68}
           viewerMode={viewerMode}
           assemblyPickingActive={viewerInAssemblyMode}
           assemblyParts={viewerAssemblyRenderParts}
