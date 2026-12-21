@@ -137,7 +137,6 @@ function DesktopFloatingToolBar({
   drawToolActive,
   panToolActive,
   measureToolActive = false,
-  measurementCount = 0,
   handleSelectTabToolMode,
   viewerLoading,
   selectedMeshData,
@@ -330,7 +329,6 @@ function DesktopFloatingToolBar({
                       tooltip={measureToolActive ? "退出测量模式" : "测量距离、孔径与角度"}
                       shortcut="M"
                       active={measureToolActive}
-                      badge={measurementCount > 0 ? measurementCount : null}
                       onClick={() => handleSelectTabToolMode(measureToolActive ? "references" : "measure")}
                       disabled={captureDisabled}
                       aria-pressed={measureToolActive}

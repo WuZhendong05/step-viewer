@@ -4905,11 +4905,10 @@ export default function CadWorkspace({
       setBoundingBoxEnabled(false);
     }
   }, [measureToolActive]);
-  // ---------- 三维尺寸测量（路线 2：前端解析几何引擎） ----------
+  // ---------- 三维尺寸测量（路线 2：前端解析几何引擎，仅保留当前单对测量） ----------
   const [measurementsByKey, setMeasurementsByKey] = useState(() => ({}));
   const [pendingMeasurementTarget, setPendingMeasurementTarget] = useState(null);
   const [hoverMeasurementSnap, setHoverMeasurementSnap] = useState(null);
-  const [activeMeasurementId, setActiveMeasurementId] = useState("");
   const measurementUnit = MEASUREMENT_UNIT.MM;
   const measurementDecimals = 2;
   const measurementSnapMode = MEASUREMENT_SNAP_MODE.AUTO;
@@ -4934,7 +4933,6 @@ export default function CadWorkspace({
   useEffect(() => {
     setPendingMeasurementTarget(null);
     setHoverMeasurementSnap(null);
-    setActiveMeasurementId("");
   }, [selectedKey]);
 
   const rawSelectedMeasurements = useMemo(
@@ -4956,6 +4954,10 @@ export default function CadWorkspace({
         : null;
     }).filter(Boolean)
   ), [rawSelectedMeasurements, effectiveMeasurementBasis, measurementDistanceMode]);
+
+  const activeMeasurementId = pendingMeasurementTarget
+    ? ""
+    : (resolvedMeasurements[0]?.id || "");
 
   const pendingMeasurement = useMemo(() => (
     pendingMeasurementTarget
@@ -4993,24 +4995,21 @@ export default function CadWorkspace({
     };
     if (pendingMeasurementTarget) {
       pushRef(pendingMeasurementTarget);
-    } else if (activeMeasurementId) {
-      const active = resolvedMeasurements.find((item) => item.id === activeMeasurementId);
-      for (const t of active?.targets || []) {
+    } else if (resolvedMeasurements[0]) {
+      for (const t of resolvedMeasurements[0].targets || []) {
         pushRef(t);
       }
     }
     return ids;
-  }, [measureToolActive, pendingMeasurementTarget, activeMeasurementId, resolvedMeasurements]);
+  }, [measureToolActive, pendingMeasurementTarget, resolvedMeasurements]);
 
   const handleMeasurementClickEmpty = useCallback(() => {
     if (pendingMeasurementTarget) {
       setPendingMeasurementTarget(null);
-    } else if (activeMeasurementId) {
-      setActiveMeasurementId("");
     }
-  }, [activeMeasurementId, pendingMeasurementTarget]);
+  }, [pendingMeasurementTarget]);
 
-  const appendMeasurementEntry = useCallback((entry) => {
+  const setCurrentMeasurementEntry = useCallback((entry) => {
     if (!selectedKey || !entry) {
       return;
     }
@@ -5018,9 +5017,8 @@ export default function CadWorkspace({
     const entryDistanceMode = entry.distanceMode || measurementDistanceMode;
     setMeasurementsByKey((current) => ({
       ...current,
-      [selectedKey]: [...(current[selectedKey] || []), { ...entry, distanceMode: entryDistanceMode, id, visible: true }]
+      [selectedKey]: [{ ...entry, distanceMode: entryDistanceMode, id, visible: true }]
     }));
-    setActiveMeasurementId(id);
   }, [measurementDistanceMode, selectedKey]);
 
   const handleMeasurementDistanceModeChange = useCallback((nextMode) => {
@@ -5033,78 +5031,43 @@ export default function CadWorkspace({
       if (!list.length) {
         return current;
       }
-      const targetId = activeMeasurementId || list[list.length - 1]?.id || "";
-      if (!targetId) {
-        return current;
-      }
       return {
         ...current,
-        [selectedKey]: list.map((item) => (
-          item.id === targetId ? { ...item, distanceMode: nextMode } : item
-        ))
+        [selectedKey]: [{ ...list[0], distanceMode: nextMode }]
       };
     });
-  }, [activeMeasurementId, pendingMeasurementTarget, selectedKey]);
+  }, [pendingMeasurementTarget, selectedKey]);
 
   const handleMeasurementPickTarget = useCallback((target) => {
     if (!target || !selectedKey) {
       return;
     }
     if (!pendingMeasurementTarget) {
+      // 每次只保留一对测量：开始新一轮拾取时立即清除上一对标注
+      setMeasurementsByKey((current) => (
+        current[selectedKey]?.length ? { ...current, [selectedKey]: [] } : current
+      ));
       setPendingMeasurementTarget(target);
       return;
     }
     if (isSameMeasurementTarget(pendingMeasurementTarget, target)) {
-      appendMeasurementEntry({ mode: "single", rawTargets: [pendingMeasurementTarget] });
+      setCurrentMeasurementEntry({ mode: "single", rawTargets: [pendingMeasurementTarget] });
       setPendingMeasurementTarget(null);
       return;
     }
-    appendMeasurementEntry({ mode: "pair", rawTargets: [pendingMeasurementTarget, target] });
+    setCurrentMeasurementEntry({ mode: "pair", rawTargets: [pendingMeasurementTarget, target] });
     setPendingMeasurementTarget(null);
-  }, [appendMeasurementEntry, pendingMeasurementTarget, selectedKey]);
+  }, [pendingMeasurementTarget, selectedKey, setCurrentMeasurementEntry]);
 
-  const handlePinPendingMeasurement = useCallback(() => {
-    if (!pendingMeasurementTarget) {
-      return;
-    }
-    appendMeasurementEntry({ mode: "single", rawTargets: [pendingMeasurementTarget] });
+  const handleClearMeasurement = useCallback(() => {
     setPendingMeasurementTarget(null);
-  }, [appendMeasurementEntry, pendingMeasurementTarget]);
-
-  const handleCancelPendingMeasurement = useCallback(() => {
-    setPendingMeasurementTarget(null);
-  }, []);
-
-  const handleToggleMeasurementVisible = useCallback((id) => {
+    setHoverMeasurementSnap(null);
     if (!selectedKey) {
       return;
     }
-    setMeasurementsByKey((current) => ({
-      ...current,
-      [selectedKey]: (current[selectedKey] || []).map((item) => (
-        item.id === id ? { ...item, visible: item.visible === false } : item
-      ))
-    }));
-  }, [selectedKey]);
-
-  const handleDeleteMeasurement = useCallback((id) => {
-    if (!selectedKey) {
-      return;
-    }
-    setMeasurementsByKey((current) => ({
-      ...current,
-      [selectedKey]: (current[selectedKey] || []).filter((item) => item.id !== id)
-    }));
-    setActiveMeasurementId((current) => (current === id ? "" : current));
-  }, [selectedKey]);
-
-  const handleClearAllMeasurements = useCallback(() => {
-    if (!selectedKey) {
-      return;
-    }
-    setMeasurementsByKey((current) => ({ ...current, [selectedKey]: [] }));
-    setPendingMeasurementTarget(null);
-    setActiveMeasurementId("");
+    setMeasurementsByKey((current) => (
+      current[selectedKey]?.length ? { ...current, [selectedKey]: [] } : current
+    ));
   }, [selectedKey]);
 
   useEffect(() => {
@@ -5112,6 +5075,9 @@ export default function CadWorkspace({
       setPendingMeasurementTarget(null);
       setHoverMeasurementSnap(null);
       setHoveredModelReferenceId("");
+      setMeasurementsByKey((current) => (
+        Object.keys(current).length ? {} : current
+      ));
     }
   }, [measureToolActive]);
 
@@ -5149,20 +5115,20 @@ export default function CadWorkspace({
           setViewerAlertOpen(false);
           setTabToolMode(TAB_TOOL_MODE.REFERENCES);
         }
-      } else if ((event.key === "Delete" || event.key === "Backspace") && activeMeasurementId) {
+      } else if ((event.key === "Delete" || event.key === "Backspace") && (pendingMeasurementTarget || resolvedMeasurements.length > 0)) {
         event.preventDefault();
-        handleDeleteMeasurement(activeMeasurementId);
+        handleClearMeasurement();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    activeMeasurementId,
     effectiveViewerLoading,
-    handleDeleteMeasurement,
+    handleClearMeasurement,
     measureToolActive,
     pendingMeasurementTarget,
     previewMode,
+    resolvedMeasurements.length,
     selectedEntry,
     selectedEntrySourceFormat,
     selectedViewportContent
@@ -8548,15 +8514,10 @@ export default function CadWorkspace({
           onMeasurementHoverSnapChange={setHoverMeasurementSnap}
           onMeasurementPickTarget={handleMeasurementPickTarget}
           onMeasurementClickEmpty={handleMeasurementClickEmpty}
-          onSelectMeasurement={setActiveMeasurementId}
           onMeasurementDistanceModeChange={handleMeasurementDistanceModeChange}
           onMeasurementShowComponentsChange={setMeasurementShowComponents}
           onMeasurementFrameChange={setMeasurementFramePref}
-          onPinPendingMeasurement={handlePinPendingMeasurement}
-          onCancelPendingMeasurement={handleCancelPendingMeasurement}
-          onToggleMeasurementVisible={handleToggleMeasurementVisible}
-          onDeleteMeasurement={handleDeleteMeasurement}
-          onClearAllMeasurements={handleClearAllMeasurements}
+          onClearMeasurement={handleClearMeasurement}
           onExitMeasureMode={() => handleSelectTabToolMode(TAB_TOOL_MODE.REFERENCES)}
           handleScreenshotCopy={handleScreenshotCopy}
           urdfPosePicker={isUrdfView && selectedUrdfMoveIt2ActionsEnabled ? {
@@ -8929,7 +8890,6 @@ export default function CadWorkspace({
                 drawToolActive={drawToolActive}
                 panToolActive={panToolActive}
                 measureToolActive={measureToolActive}
-                measurementCount={resolvedMeasurements.length}
                 handleSelectTabToolMode={handleSelectTabToolMode}
                 viewerLoading={viewerLoading}
                 selectedMeshData={selectedMeshData}

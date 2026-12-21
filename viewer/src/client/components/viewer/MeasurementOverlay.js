@@ -32,13 +32,13 @@ function SnapGlyph({ marker, color }) {
         height={9}
         fill="none"
         stroke={color}
-        strokeWidth={1.8}
+        strokeWidth={2.1}
       />
     );
   }
   if (snapKind === MEASUREMENT_SNAP_KIND.CENTER) {
     return (
-      <g stroke={color} strokeWidth={1.6} fill="none">
+      <g stroke={color} strokeWidth={1.9} fill="none">
         <circle cx={x} cy={y} r={5.5} />
         <line x1={x - 9} y1={y} x2={x + 9} y2={y} />
         <line x1={x} y1={y - 9} x2={x} y2={y + 9} />
@@ -51,7 +51,7 @@ function SnapGlyph({ marker, color }) {
         points={`${x},${y - 6} ${x + 6},${y} ${x},${y + 6} ${x - 6},${y}`}
         fill="none"
         stroke={color}
-        strokeWidth={1.8}
+        strokeWidth={2.1}
       />
     );
   }
@@ -63,7 +63,7 @@ function SnapGlyph({ marker, color }) {
       fill={color}
       fillOpacity={0.22}
       stroke={color}
-      strokeWidth={1.8}
+      strokeWidth={2.1}
     />
   );
 }
@@ -89,14 +89,14 @@ function MeasurementSvgItem({ item }) {
           x2={item.axisLine.bx}
           y2={item.axisLine.by}
           stroke={stroke}
-          strokeOpacity={0.55}
-          strokeWidth={1}
+          strokeOpacity={0.62}
+          strokeWidth={1.4}
           strokeDasharray="6 3 2 3"
         />
       ) : null}
 
       {item.centerMarkers?.map((pt, index) => (
-        <g key={`c-${index}`} stroke={stroke} strokeWidth={1.2} strokeOpacity={0.85}>
+        <g key={`c-${index}`} stroke={stroke} strokeWidth={1.5} strokeOpacity={0.88}>
           <line x1={pt.x - 5} y1={pt.y} x2={pt.x + 5} y2={pt.y} />
           <line x1={pt.x} y1={pt.y - 5} x2={pt.x} y2={pt.y + 5} />
         </g>
@@ -111,11 +111,11 @@ function MeasurementSvgItem({ item }) {
             x2={seg.bx}
             y2={seg.by}
             stroke={AXIS_COLORS[seg.axis] || stroke}
-            strokeWidth={item.active ? 1.8 : 1.35}
-            strokeOpacity={item.isPreview ? 0.72 : 0.92}
+            strokeWidth={item.active ? 2.4 : 1.9}
+            strokeOpacity={item.isPreview ? 0.78 : 0.94}
             strokeDasharray={item.isPreview ? "4 3" : undefined}
           />
-          <circle cx={seg.bx} cy={seg.by} r={2} fill={AXIS_COLORS[seg.axis] || stroke} />
+          <circle cx={seg.bx} cy={seg.by} r={2.5} fill={AXIS_COLORS[seg.axis] || stroke} />
         </g>
       ))}
 
@@ -128,10 +128,10 @@ function MeasurementSvgItem({ item }) {
             x2={item.intersectionLine.bx}
             y2={item.intersectionLine.by}
             stroke={COLOR_SNAP}
-            strokeWidth={item.active ? 2.5 : 2}
+            strokeWidth={item.active ? 3.2 : 2.6}
           />
-          <circle cx={item.intersectionLine.ax} cy={item.intersectionLine.ay} r={4} fill={COLOR_SNAP} stroke="#ffffff" strokeWidth={1.2} />
-          <circle cx={item.intersectionLine.bx} cy={item.intersectionLine.by} r={4} fill={COLOR_SNAP} stroke="#ffffff" strokeWidth={1.2} />
+          <circle cx={item.intersectionLine.ax} cy={item.intersectionLine.ay} r={4.5} fill={COLOR_SNAP} stroke="#ffffff" strokeWidth={1.3} />
+          <circle cx={item.intersectionLine.bx} cy={item.intersectionLine.by} r={4.5} fill={COLOR_SNAP} stroke="#ffffff" strokeWidth={1.3} />
         </g>
       ) : null}
 
@@ -143,7 +143,7 @@ function MeasurementSvgItem({ item }) {
             x2={item.line.bx}
             y2={item.line.by}
             stroke={stroke}
-            strokeWidth={item.active ? 2 : 1.6}
+            strokeWidth={item.active ? 2.8 : 2.2}
             strokeDasharray={dash}
             markerStart={item.line.lengthPx >= 20 ? `url(#${arrowId})` : undefined}
             markerEnd={item.line.lengthPx >= 20 ? `url(#${arrowId})` : undefined}
@@ -151,18 +151,18 @@ function MeasurementSvgItem({ item }) {
           <circle
             cx={item.line.ax}
             cy={item.line.ay}
-            r={item.mode === "single" && item.kind === "length" ? 4 : 3.2}
+            r={item.mode === "single" && item.kind === "length" ? 4.5 : 3.8}
             fill={item.mode === "single" && item.kind === "length" ? COLOR_SNAP : stroke}
             stroke="#ffffff"
-            strokeWidth={1}
+            strokeWidth={1.2}
           />
           <circle
             cx={item.line.bx}
             cy={item.line.by}
-            r={item.mode === "single" && item.kind === "length" ? 4 : 3.2}
+            r={item.mode === "single" && item.kind === "length" ? 4.5 : 3.8}
             fill={item.mode === "single" && item.kind === "length" ? COLOR_SNAP : stroke}
             stroke="#ffffff"
-            strokeWidth={1}
+            strokeWidth={1.2}
           />
         </>
       ) : null}
@@ -208,8 +208,8 @@ export default function MeasurementOverlay({
             viewBox="0 0 10 10"
             refX="10"
             refY="5"
-            markerWidth="7"
-            markerHeight="7"
+            markerWidth="6"
+            markerHeight="6"
             orient="auto-start-reverse"
           >
             <path d="M0 1.5L10 5L0 8.5Z" fill={COLOR_DEFAULT} />
@@ -219,8 +219,8 @@ export default function MeasurementOverlay({
             viewBox="0 0 10 10"
             refX="10"
             refY="5"
-            markerWidth="7"
-            markerHeight="7"
+            markerWidth="6"
+            markerHeight="6"
             orient="auto-start-reverse"
           >
             <path d="M0 1.5L10 5L0 8.5Z" fill={COLOR_ACTIVE} />
@@ -272,9 +272,9 @@ export default function MeasurementOverlay({
           : null
       ))}
 
-      {/* 可交互尺寸标签胶囊 */}
+      {/* 尺寸标签胶囊 */}
       {allItems.map((item) => {
-        const clickable = interactive && !item.isPreview;
+        const clickable = interactive && !item.isPreview && typeof onSelectMeasurement === "function";
         return item.label?.text ? (
           <button
             key={`lbl-${item.id}`}
@@ -296,11 +296,11 @@ export default function MeasurementOverlay({
             className={`absolute whitespace-nowrap rounded-[5px] px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-tight shadow-sm transition ${
               item.isPreview
                 ? "pointer-events-none border border-sky-400/70 bg-[var(--ui-glass-surface)]/92 text-sky-600 dark:text-sky-300"
-                : !clickable
-                  ? "pointer-events-none border border-sky-500/60 bg-[var(--ui-glass-surface)]/95 text-foreground"
-                  : item.active
-                    ? "pointer-events-auto cursor-pointer border border-orange-500 bg-orange-500 text-white"
-                    : "pointer-events-auto cursor-pointer border border-sky-500/60 bg-[var(--ui-glass-surface)]/95 text-foreground hover:border-orange-500 hover:bg-orange-500/10"
+                : item.active
+                  ? `${clickable ? "pointer-events-auto cursor-pointer" : "pointer-events-none"} border border-orange-500 bg-orange-500 text-white`
+                  : clickable
+                    ? "pointer-events-auto cursor-pointer border border-sky-500/60 bg-[var(--ui-glass-surface)]/95 text-foreground hover:border-orange-500 hover:bg-orange-500/10"
+                    : "pointer-events-none border border-sky-500/60 bg-[var(--ui-glass-surface)]/95 text-foreground"
             }`}
           >
             {item.label.text}

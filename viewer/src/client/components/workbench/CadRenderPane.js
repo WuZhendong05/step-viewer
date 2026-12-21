@@ -349,15 +349,10 @@ export default function CadRenderPane({
   onMeasurementHoverSnapChange,
   onMeasurementPickTarget,
   onMeasurementClickEmpty,
-  onSelectMeasurement,
   onMeasurementDistanceModeChange,
   onMeasurementShowComponentsChange,
   onMeasurementFrameChange,
-  onPinPendingMeasurement,
-  onCancelPendingMeasurement,
-  onToggleMeasurementVisible,
-  onDeleteMeasurement,
-  onClearAllMeasurements,
+  onClearMeasurement,
   onExitMeasureMode,
   handleScreenshotCopy,
   urdfPosePicker = null
@@ -603,7 +598,6 @@ export default function CadRenderPane({
         onMeasurementHoverSnapChange={onMeasurementHoverSnapChange}
         onMeasurementPickTarget={onMeasurementPickTarget}
         onMeasurementClickEmpty={onMeasurementClickEmpty}
-        onSelectMeasurement={onSelectMeasurement}
       />
       {!previewMode ? (
         <ViewerContextMenu
@@ -767,8 +761,7 @@ export default function CadRenderPane({
       ) : null}
       <MeasurementPanel
         open={!previewMode && measureToolActive}
-        measurements={measurements}
-        activeMeasurementId={activeMeasurementId}
+        measurement={measurements[0] || null}
         pendingMeasurement={pendingMeasurement}
         unit={measurementUnit}
         decimals={measurementDecimals}
@@ -779,12 +772,7 @@ export default function CadRenderPane({
         onDistanceModeChange={onMeasurementDistanceModeChange}
         onShowComponentLinesChange={onMeasurementShowComponentsChange}
         onCoordinateFrameChange={onMeasurementFrameChange}
-        onPinPending={onPinPendingMeasurement}
-        onCancelPending={onCancelPendingMeasurement}
-        onSelectMeasurement={onSelectMeasurement}
-        onToggleMeasurementVisible={onToggleMeasurementVisible}
-        onDeleteMeasurement={onDeleteMeasurement}
-        onClearAll={onClearAllMeasurements}
+        onClearMeasurement={onClearMeasurement}
         onClose={onExitMeasureMode}
       />
     </div>
