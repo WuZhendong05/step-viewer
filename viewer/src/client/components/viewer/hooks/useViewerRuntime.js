@@ -11,7 +11,7 @@ import {
 import {
   resolveInteractionPixelRatioCap
 } from "cadjs/lib/viewer/renderQuality";
-import { updateOrbitControls } from "../orbitControls.js";
+import { applyOrthographicZoomLimits, updateOrbitControls } from "../orbitControls.js";
 
 // Perf experiment: render with a model-fitted depth range instead of a
 // logarithmic depth buffer so early-Z rejection stays enabled. Flip to false
@@ -130,15 +130,8 @@ export function useViewerRuntime({
         ? window.matchMedia("(pointer: coarse)")
         : null;
       const prefersCoarsePointer = coarsePointerQuery?.matches ?? false;
-      const getOrbitControlsPixelRatioBucket = () => Math.max((window.devicePixelRatio || 1) | 0, 1);
-      const initialWheelPixelRatioBucket = getOrbitControlsPixelRatioBucket();
       const getDefaultZoomSpeed = () => (prefersCoarsePointer ? COARSE_POINTER_ZOOM_SPEED : DEFAULT_ZOOM_SPEED);
       const getPinchZoomSpeed = () => (prefersCoarsePointer ? COARSE_POINTER_PINCH_ZOOM_SPEED : TRACKPAD_PINCH_ZOOM_SPEED);
-      const getWheelZoomSpeed = (baseZoomSpeed) => {
-        // OrbitControls divides wheel deltas by a floored devicePixelRatio internally.
-        // Browser zoom changes that bucket, so scale our speed back to the initial bucket.
-        return baseZoomSpeed * (getOrbitControlsPixelRatioBucket() / initialWheelPixelRatioBucket);
-      };
       const width = container.clientWidth || 800;
       const height = container.clientHeight || 640;
 
@@ -196,6 +189,7 @@ export function useViewerRuntime({
       controls.rotateSpeed = VIEWPORT_ROTATE_SPEED;
       controls.panSpeed = 1.35;
       controls.zoomSpeed = getDefaultZoomSpeed();
+      applyOrthographicZoomLimits(controls);
       if ("zoomToCursor" in controls) {
         controls.zoomToCursor = true;
       }
@@ -659,9 +653,9 @@ export function useViewerRuntime({
         cancelCameraTransition(runtimeRef.current);
         clearRotationInertia();
         controls.enableDamping = false;
-        controls.zoomSpeed = getWheelZoomSpeed(isTrackpadLikeWheelEvent(event)
+        controls.zoomSpeed = isTrackpadLikeWheelEvent(event)
           ? getPinchZoomSpeed()
-          : ACCELERATED_WHEEL_ZOOM_SPEED);
+          : ACCELERATED_WHEEL_ZOOM_SPEED;
         // Capture the cursor (NDC) so the post-zoom pivot re-anchor can raycast under it.
         const rect = renderer.domElement.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {

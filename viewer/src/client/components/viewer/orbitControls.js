@@ -1,6 +1,20 @@
 const MAX_ORBIT_DELTA_SECONDS = 1;
 export const PREVIEW_ORBIT_SECONDS_PER_TURN = 60;
 export const PREVIEW_AUTO_ROTATE_SPEED = 60 / PREVIEW_ORBIT_SECONDS_PER_TURN;
+// Finite zoom bounds for OrthographicCamera so OrbitControls never clamps zoom
+// to 0 or Infinity (which turns makeOrthographic into NaN and poisons camera
+// position/quaternion under zoomToCursor).
+export const ORTHO_MIN_ZOOM = 0.01;
+export const ORTHO_MAX_ZOOM = 2000;
+
+export function applyOrthographicZoomLimits(controls) {
+  if (!controls) {
+    return false;
+  }
+  controls.minZoom = ORTHO_MIN_ZOOM;
+  controls.maxZoom = ORTHO_MAX_ZOOM;
+  return true;
+}
 
 function finiteTimestamp(value) {
   const numeric = Number(value);

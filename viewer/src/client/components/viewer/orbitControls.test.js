@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import {
+  applyOrthographicZoomLimits,
+  ORTHO_MAX_ZOOM,
+  ORTHO_MIN_ZOOM,
   orbitControlsDeltaSeconds,
   PREVIEW_AUTO_ROTATE_SPEED,
   PREVIEW_ORBIT_SECONDS_PER_TURN,
@@ -55,4 +60,92 @@ test("updateOrbitControls resets timing when auto-rotate is inactive", () => {
   assert.equal(updateOrbitControls(controls, 1032, state), false);
   assert.deepEqual(updateArgs, [[]]);
   assert.equal(state.orbitControlsLastTimestamp, 0);
+});
+
+test("applyOrthographicZoomLimits enforces finite positive zoom bounds", () => {
+  const controls = { minZoom: 0, maxZoom: Number.POSITIVE_INFINITY };
+  assert.equal(applyOrthographicZoomLimits(controls), true);
+  assert.equal(controls.minZoom, ORTHO_MIN_ZOOM);
+  assert.equal(controls.maxZoom, ORTHO_MAX_ZOOM);
+  assert.ok(Number.isFinite(controls.minZoom) && controls.minZoom > 0);
+  assert.ok(Number.isFinite(controls.maxZoom) && controls.maxZoom > controls.minZoom);
+  assert.equal(applyOrthographicZoomLimits(null), false);
+});
+
+test("OrbitControls orthographic wheel zoom stays finite when devicePixelRatio < 1", () => {
+  const listeners = new Map();
+  const rootListeners = new Map();
+  const rootNode = {
+    addEventListener(type, fn) {
+      rootListeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      rootListeners.delete(type);
+    }
+  };
+  const domElement = {
+    style: {},
+    clientWidth: 800,
+    clientHeight: 600,
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 800, height: 600 };
+    },
+    getRootNode() {
+      return rootNode;
+    }
+  };
+
+  const previousWindow = globalThis.window;
+  globalThis.window = { devicePixelRatio: 0.8 };
+  const camera = new THREE.OrthographicCamera(-160, 160, 120, -120, 0.1, 50000);
+  camera.up.set(0, 0, 1);
+  camera.position.set(180, -180, 120);
+  camera.lookAt(0, 0, 0);
+  camera.updateProjectionMatrix();
+
+  const controls = new OrbitControls(camera, domElement);
+  controls.zoomToCursor = true;
+  controls.zoomSpeed = 2.5;
+  applyOrthographicZoomLimits(controls);
+
+  try {
+    const onWheel = listeners.get("wheel");
+    assert.equal(typeof onWheel, "function");
+
+    for (const deltaY of [-120, 120, -100000, 100000]) {
+      onWheel({
+        deltaY,
+        clientX: 460,
+        clientY: 280,
+        preventDefault() {}
+      });
+      assert.ok(
+        Number.isFinite(camera.zoom) &&
+        camera.zoom >= ORTHO_MIN_ZOOM &&
+        camera.zoom <= ORTHO_MAX_ZOOM,
+        `expected finite bounded zoom for deltaY=${deltaY}, got ${camera.zoom}`
+      );
+      for (const value of [
+        ...camera.position.toArray(),
+        ...controls.target.toArray(),
+        ...camera.quaternion.toArray(),
+        ...camera.projectionMatrix.elements
+      ]) {
+        assert.ok(Number.isFinite(value), `expected finite camera state for deltaY=${deltaY}`);
+      }
+    }
+  } finally {
+    controls.dispose();
+    if (previousWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = previousWindow;
+    }
+  }
 });

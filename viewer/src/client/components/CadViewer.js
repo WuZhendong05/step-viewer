@@ -178,7 +178,7 @@ import { useViewerDrawingOverlay } from "./viewer/hooks/useViewerDrawingOverlay"
 import { useViewerMeasurement } from "./viewer/hooks/useViewerMeasurement";
 import { useViewerPicking } from "./viewer/hooks/useViewerPicking";
 import { useViewerRuntime } from "./viewer/hooks/useViewerRuntime";
-import { PREVIEW_AUTO_ROTATE_SPEED } from "./viewer/orbitControls";
+import { applyOrthographicZoomLimits, PREVIEW_AUTO_ROTATE_SPEED } from "./viewer/orbitControls";
 import {
   applyViewRotationDelta,
   cameraMatchesViewPreset,
@@ -2891,6 +2891,7 @@ const CadViewer = forwardRef(function CadViewer({
     applyCameraFrameInsets(runtime, viewportFrameInsetsRef.current, { updateProjection: false });
     controls.minDistance = Math.max(radius / 2200, 0.02);
     controls.maxDistance = Math.max(radius * 140, 50);
+    applyOrthographicZoomLimits(controls);
 
     const activeModelKey = modelKeyRef.current || "";
     const firstFrame = framedModelKeyRef.current !== activeModelKey;
@@ -4830,6 +4831,7 @@ const CadViewer = forwardRef(function CadViewer({
     applyCameraFrameInsets(runtime, viewportFrameInsetsRef.current, { updateProjection: false });
     controls.minDistance = Math.max(radius / 2200, 0.02);
     controls.maxDistance = Math.max(radius * 140, 50);
+    applyOrthographicZoomLimits(controls);
     controls.zoomSpeed = DEFAULT_ZOOM_SPEED;
     runtime.edgePickThreshold = Math.max(radius / 320, 0.65);
 
