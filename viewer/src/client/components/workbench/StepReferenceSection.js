@@ -37,11 +37,12 @@ const CURVE_LABELS = Object.freeze({
 });
 
 // Onshape-style axis colour coding for coordinate triples (aligned with global engineering axes).
-const AXES = Object.freeze([
+export const REFERENCE_AXES = Object.freeze([
   { key: "X", className: "text-red-600 dark:text-red-400" },
   { key: "Y", className: "text-green-600 dark:text-green-400" },
   { key: "Z", className: "text-blue-600 dark:text-blue-400" }
 ]);
+const AXES = REFERENCE_AXES;
 
 const SUMMARY_PATTERN = /^(.*?)\s+(area|length|volume)\s*=\s*([-\d.eE+]+)\s*$/;
 
@@ -50,13 +51,14 @@ function titleCase(value) {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
 }
 
-function formatNumber(value, digits = 2) {
+export function formatReferenceNumber(value, digits = 2) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) {
     return "—";
   }
   return numeric.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
+const formatNumber = formatReferenceNumber;
 
 function parseSummary(summary) {
   const text = String(summary || "").trim();
@@ -90,6 +92,88 @@ function radiusFromParams(params) {
 
 function isPartNode(item) {
   return Boolean(item) && !item.pickData && (item.nodeType || Array.isArray(item.children));
+}
+
+// 统一提取选中拓扑/组件的核心与次要属性，供左侧 StepReferenceSection 与左下角极简浮卡复用。
+export function extractStepReferenceDetail(item) {
+  if (!item) {
+    return null;
+  }
+  if (isPartNode(item)) {
+    const isAssembly =
+      String(item.nodeType || "").trim() === "assembly" ||
+      (Array.isArray(item.children) && item.children.length > 0);
+    const name = String(item.name || item.displayName || "").trim();
+    const selector = String(item.displaySelector || item.occurrenceId || item.id || "").trim();
+    const partCount = Array.isArray(item.leafPartIds)
+      ? item.leafPartIds.length
+      : Array.isArray(item.children)
+        ? item.children.length
+        : 0;
+    const box = readBbox(item);
+    return {
+      kind: "part",
+      isAssembly,
+      typeLabel: isAssembly ? "子装配体" : "组件",
+      subtitle: name || (isAssembly ? "子装配体" : "组件"),
+      selector,
+      partCount: isAssembly && partCount > 0 ? partCount : null,
+      measureLabel: null,
+      measureValue: null,
+      measureUnit: "",
+      radius: null,
+      dims: box?.dims || null,
+      center: box?.center || null,
+      normal: null,
+      component: "",
+      path: selector
+    };
+  }
+
+  const pick = item.pickData || {};
+  const type = item.selectorType;
+  const parsed = parseSummary(item.summary);
+  let subtype = "";
+  if (type === "face") {
+    subtype = SURFACE_LABELS[pick.surfaceType] || titleCase(pick.surfaceType || parsed.subtype);
+  } else if (type === "edge") {
+    subtype = CURVE_LABELS[parsed.subtype] || titleCase(parsed.subtype);
+  } else {
+    subtype = titleCase(pick.kind || parsed.subtype);
+  }
+  const box = readBbox(pick);
+  const radius = radiusFromParams(pick.params);
+  const measureLabel = parsed.measureKey === "area"
+    ? "面积"
+    : parsed.measureKey === "length"
+      ? "长度"
+      : parsed.measureKey === "volume"
+        ? "体积"
+        : null;
+  const measureUnit = parsed.measureKey === "area" ? "mm²" : parsed.measureKey === "volume" ? "mm³" : "mm";
+  const center = Array.isArray(pick.center) ? pick.center : (box?.center || null);
+  const normal = Array.isArray(pick.normal) ? pick.normal : null;
+  const component = String(pick.sourceName || pick.name || item.occurrenceId || "").trim();
+  const selector = String(item.displaySelector || item.normalizedSelector || "").trim();
+
+  return {
+    kind: "topology",
+    selectorType: type,
+    surfaceType: pick.surfaceType || "",
+    typeLabel: SELECTOR_TYPE_LABELS[type] || "引用",
+    subtitle: subtype || SELECTOR_TYPE_LABELS[type] || "引用",
+    selector,
+    partCount: null,
+    measureLabel: measureLabel && Number.isFinite(parsed.measureValue) ? measureLabel : null,
+    measureValue: measureLabel && Number.isFinite(parsed.measureValue) ? parsed.measureValue : null,
+    measureUnit,
+    radius,
+    dims: box?.dims || null,
+    center,
+    normal,
+    component,
+    path: ""
+  };
 }
 
 function DetailHeader({ typeLabel, subtitle, selector }) {

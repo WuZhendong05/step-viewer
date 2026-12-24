@@ -56,8 +56,9 @@ import {
   normalizeArtifactProgress
 } from "@/workbench/artifactProgress.js";
 import FloatingToolBar from "./workbench/FloatingToolBar";
+import FloatingFileSheetToggle from "./workbench/FloatingFileSheetToggle";
+import FloatingSelectionHud from "./workbench/FloatingSelectionHud";
 import { VIEW_PLANE_DEFAULT_PRESET } from "./viewer/viewportCameraKit";
-import CadWorkspaceTopBar from "./workbench/CadWorkspaceTopBar";
 import CadWorkspaceHome from "./workbench/CadWorkspaceHome";
 import { useCadAssets } from "./workbench/hooks/useCadAssets";
 import {
@@ -374,7 +375,6 @@ const DEFAULT_SIDEBAR_WIDTH = CAD_WORKSPACE_DEFAULT_SIDEBAR_WIDTH;
 const DESKTOP_TAB_TOOLS_MIN_WIDTH = 240;
 const DESKTOP_TAB_TOOLS_MAX_WIDTH = 448;
 const DEFAULT_TAB_TOOLS_WIDTH = CAD_WORKSPACE_DEFAULT_TAB_TOOLS_WIDTH;
-const CAD_WORKSPACE_TOP_BAR_HEIGHT = 44;
 const IMPLICIT_PARAMETER_RENDER_THROTTLE_MS = 36;
 const IMPLICIT_PARAMETER_ANIMATION_TICK_MS = 80;
 const IMPLICIT_DYNAMIC_RENDER_SETTLE_MS = 220;
@@ -3552,7 +3552,35 @@ export default function CadWorkspace({
   );
   const selectedFileHasWarningOrErrorStatus = fileStatusHasWarningsOrErrors(selectedFileStatusItems);
 
+  const [featureRecognitionPayload, setFeatureRecognitionPayload] = useState(null);
+  const [featureRecognitionError, setFeatureRecognitionError] = useState("");
+  const [featureRecognitionLoading, setFeatureRecognitionLoading] = useState(false);
+  const recognitionFeatures = useMemo(() => {
+    if (!featureRecognitionPayload) {
+      return [];
+    }
+    try {
+      return buildFeatureTree(featureRecognitionPayload);
+    } catch (err) {
+      // partType 不在支持范围内：buildFeatureTree 抛出提示，这里转为提示节点展示，
+      // 避免渲染崩溃。
+      const message = err instanceof Error ? err.message : String(err);
+      return [{
+        id: "unsupported",
+        label: message,
+        children: [{
+          id: "unsupported:types",
+          label: "支持的分类：方件 (rectangular_part)、方圆件 (round_rectangular_part)、圆件 (round_pure_part)",
+          leaf: true
+        }]
+      }];
+    }
+  }, [featureRecognitionPayload]);
+
   const fileSheetSectionOptions = useMemo(() => ({
+    hasStepFeaturesPanel: selectedFileSheetKind === "step" && Boolean(
+      recognitionFeatures.length > 0 || featureRecognitionError
+    ),
     hasStepModulePanel: Boolean(
       selectedStepModuleDefinition ||
       selectedStepModuleStatus === "loading" ||
@@ -3571,7 +3599,9 @@ export default function CadWorkspace({
     motionEnabled: selectedFileSheetKind === "srdf" && moveit2ServerLive && selectedUrdfMotionEndEffectors.length > 0,
     showJoints: selectedFileSheetKind === "urdf" || selectedFileSheetKind === "srdf" || selectedFileSheetKind === "sdf"
   }), [
+    featureRecognitionError,
     implicitStatus,
+    recognitionFeatures.length,
     selectedImplicitDefinition,
     selectedImplicitRuntimeError,
     selectedFileSheetKind,
@@ -4588,9 +4618,6 @@ export default function CadWorkspace({
   // Feature recognition (方案2): URL ?features=<path>、?featureScope=<scope> 或 ?featuresUrl=<https://...>
   // 指向外部识别结果 JSON；relatedEntityIds 是 STEP 实体 id，通过 GLB 拓扑的 stepEntityId 列关联到组件面。
   const featuresFileParam = readFeaturesParam() || resolveActiveAssetFeaturesUrl(viewerServerInfo);
-  const [featureRecognitionPayload, setFeatureRecognitionPayload] = useState(null);
-  const [featureRecognitionError, setFeatureRecognitionError] = useState("");
-  const [featureRecognitionLoading, setFeatureRecognitionLoading] = useState(false);
   useEffect(() => {
     if (!selectedEntry || !featuresFileParam) {
       setFeatureRecognitionPayload(null);
@@ -4629,27 +4656,6 @@ export default function CadWorkspace({
       cancelled = true;
     };
   }, [featuresFileParam, selectedEntry]);
-  const recognitionFeatures = useMemo(() => {
-    if (!featureRecognitionPayload) {
-      return [];
-    }
-    try {
-      return buildFeatureTree(featureRecognitionPayload);
-    } catch (err) {
-      // partType 不在支持范围内：buildFeatureTree 抛出提示，这里转为提示节点展示，
-      // 避免渲染崩溃。
-      const message = err instanceof Error ? err.message : String(err);
-      return [{
-        id: "unsupported",
-        label: message,
-        children: [{
-          id: "unsupported:types",
-          label: "支持的分类：方件 (rectangular_part)、方圆件 (round_rectangular_part)、圆件 (round_pure_part)",
-          leaf: true
-        }]
-      }];
-    }
-  }, [featureRecognitionPayload]);
   const resolvedRecognitionFeatures = useMemo(
     () => resolveFeatureFaceIds(recognitionFeatures, selectedSelectorRuntime),
     [recognitionFeatures, selectedSelectorRuntime]
@@ -6769,8 +6775,9 @@ export default function CadWorkspace({
     }
     selectedReferenceIdsRef.current = next;
     setSelectedReferenceIds(next);
-    // reveal=false 时只更新选中态、不滚动/切几何树（如特征树双击高亮 shape 的场景）。
-    if (reveal && next.includes(normalizedReferenceId)) {
+    // reveal=false 时只更新选中态、不滚动/切几何树（如特征树双击高亮 shape 的场景）；
+    // source==="viewer"（在 3D 视口内直接点选面）同样不弹出侧边栏、不自动跳转到几何信息树。
+    if (reveal && source !== "viewer" && next.includes(normalizedReferenceId)) {
       const selectedReferenceTreeNodeId = findStepTreeTopologyNodeIdForReference(displayStepTreeRoot, normalizedReferenceId);
       revealStepTreeNode(selectedReferenceTreeNodeId || selectedReferencePartId, { source });
     }
@@ -6912,7 +6919,7 @@ export default function CadWorkspace({
     }
     selectedPartIdsRef.current = next;
     setSelectedPartIds(next);
-    if (next.includes(normalizedPartId)) {
+    if (source !== "viewer" && next.includes(normalizedPartId)) {
       revealStepTreeNode(normalizedPartId, { source });
     }
     setSelectedRenderPartIdByAssemblyPartId((current) => {
@@ -8363,7 +8370,7 @@ export default function CadWorkspace({
       }).sidebarWidth
     : DEFAULT_SIDEBAR_WIDTH;
   const viewportFrameInsets = {
-    top: previewMode ? 0 : CAD_WORKSPACE_TOP_BAR_HEIGHT,
+    top: 0,
     right: 0,
     bottom: 0,
     // STEP 模型面板（左侧展开）时视口整体右移避让；
@@ -8530,37 +8537,6 @@ export default function CadWorkspace({
       </div>
 
       <SidebarInset className="pointer-events-none relative z-10 h-svh min-w-0 overflow-hidden bg-transparent">
-        <CadWorkspaceTopBar
-          previewMode={previewMode}
-          sidebarLabelForEntry={sidebarLabelForEntry}
-          directoryTree={allEntriesTree}
-          selectedKey={selectedKey}
-          selectedEntry={selectedEntry}
-          onSelectEntry={handleSelectEntry}
-          entrySourceFormat={entrySourceFormat}
-          entryHasMesh={entryHasMesh}
-          entryHasDxf={entryHasDxf}
-          entryHasUrdf={entryHasUrdf}
-          activeStepArtifactGenerationFile={activeStepArtifactGenerationFiles}
-              loadingFiles={viewerLoadingFiles}
-          stepArtifactGenerationAvailable={stepArtifactGenerationAvailable}
-          filenameLoadActivity={filenameLoadActivity}
-          selectedStepSourceStatus={selectedStepSourceStatus}
-          canRevealFileAssets={fileRevealAvailable}
-          canCopyFileAssetLinks={fileLinkCopyAvailable}
-          canCopyFileAssetPaths={filePathCopyAvailable}
-          fileAccessBusyKey={fileAccessBusyKey}
-          onDownloadFileAsset={handleDownloadFileAsset}
-          onExportModelFile={handleExportModelFile}
-          onRevealFileAsset={handleRevealFileAsset}
-          onRevealInExplorerView={handleRevealEntryInExplorerView}
-          onCopyFileAssetReference={handleCopyFileAssetReference}
-          fileSheetKind={selectedFileSheetHasSections ? selectedFileSheetKind : ""}
-          fileSheetOpen={fileSheetOpen}
-          onToggleFileSheet={handleToggleFileSheet}
-          placeholderLabel={assetKeyMode ? "3D 预览" : "选择文件"}
-        />
-
         <div className="pointer-events-none relative min-h-0 flex-1 overflow-hidden">
           <div className="flex h-full min-w-0">
             {!singleFileMode && (
@@ -8864,6 +8840,24 @@ export default function CadWorkspace({
             ) : null}
 
             <div className="pointer-events-none relative min-w-0 flex-1 overflow-hidden">
+              <FloatingFileSheetToggle
+                previewMode={previewMode}
+                fileSheetKind={selectedFileSheetHasSections ? selectedFileSheetKind : ""}
+                fileSheetOpen={fileSheetOpen}
+                onToggleFileSheet={handleToggleFileSheet}
+              />
+
+              <FloatingSelectionHud
+                visible={
+                  !previewMode &&
+                  !fileSheetOpen &&
+                  !measureToolActive &&
+                  selectedFileSheetKind === "step"
+                }
+                references={selectedReferenceItems}
+                onClearSelection={clearAssemblySelection}
+              />
+
               <FloatingToolBar
                 previewMode={previewMode}
                 selectedEntry={selectedEntry}

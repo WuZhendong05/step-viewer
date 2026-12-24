@@ -281,17 +281,17 @@ export default function MeasurementPanel({
     event.currentTarget.releasePointerCapture?.(event.pointerId);
   };
 
-  // 右上角 ViewCube 位于 top: 96px、尺寸 8.25rem(132px)，底边在 228px；
-  // 测量面板默认落在 top: 244px，留出 16px 呼吸间距避免遮挡 ViewCube 底部箭头。
+  // 顶栏已全局隐藏，右上角 ViewCube 上移至 top: 40px；
+  // 测量面板默认落在 top: 200px，留出呼吸间距避免遮挡 ViewCube 底部箭头。
   const panelStyle = position
     ? { left: `${position.x}px`, top: `${position.y}px` }
-    : { right: "16px", top: "244px" };
+    : { right: "16px", top: "200px" };
 
   return (
     <div
       ref={panelRef}
       style={panelStyle}
-      className="cad-glass-surface pointer-events-auto absolute z-30 flex max-h-[min(520px,calc(100%-16.5rem))] w-[300px] flex-col overflow-hidden rounded-md border border-[var(--ui-float-border)] text-xs text-sidebar-foreground shadow-[var(--ui-shadow-float)] select-none"
+      className="cad-glass-surface pointer-events-auto absolute z-30 flex max-h-[min(520px,calc(100%-13.75rem))] w-[300px] flex-col overflow-hidden rounded-md border border-[var(--ui-float-border)] text-xs text-sidebar-foreground shadow-[var(--ui-shadow-float)] select-none"
       onPointerDown={(event) => event.stopPropagation()}
     >
       {/* 1. 可拖动标题栏 */}

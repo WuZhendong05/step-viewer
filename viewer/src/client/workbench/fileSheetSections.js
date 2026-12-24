@@ -52,6 +52,7 @@ export function renderedFileSheetSectionIds(kind, options = {}) {
       // state. Theme settings are global and live in the navbar theme editor.
       return [
         ...status,
+        ...(options.hasStepFeaturesPanel ? [FILE_SHEET_SECTION_IDS.STEP_FEATURES] : []),
         FILE_SHEET_SECTION_IDS.STEP_TREE,
         FILE_SHEET_SECTION_IDS.STEP_REFERENCE,
         ...(options.hasStepModulePanel ? [FILE_SHEET_SECTION_IDS.STEP_PARAMETERS] : []),
@@ -96,11 +97,12 @@ export function defaultOpenFileSheetSectionIds(kind, options = {}) {
         ...(options.hasFileStatus ? [FILE_SHEET_SECTION_IDS.FILE_STATUS] : [])
       ];
     case "step":
-      // In the tabbed layout the default-active bottom tab is Display, so the
-      // STEP default-open list is just the Tree (the default-active top tab).
+      // 带特征识别结果时，顶部默认激活「特征信息树」；否则激活「几何信息树」。
       return [
         ...(options.hasFileStatus ? [FILE_SHEET_SECTION_IDS.FILE_STATUS] : []),
-        FILE_SHEET_SECTION_IDS.STEP_TREE
+        options.hasStepFeaturesPanel
+          ? FILE_SHEET_SECTION_IDS.STEP_FEATURES
+          : FILE_SHEET_SECTION_IDS.STEP_TREE
       ];
     case "urdf":
     case "srdf":
@@ -146,8 +148,8 @@ export function fileSheetSectionIdsWithOpenSection(sectionIds, renderedSectionId
   return [...normalizedSectionIds, normalizedSectionId];
 }
 
-export function shouldOpenFileSheetForSelectionReveal({ isDesktop = true, source = "viewer" } = {}) {
-  return isDesktop || normalizeString(source) !== "viewer";
+export function shouldOpenFileSheetForSelectionReveal({ source = "viewer" } = {}) {
+  return normalizeString(source) !== "viewer";
 }
 
 export function shouldStepFileSheetDefaultOpen({

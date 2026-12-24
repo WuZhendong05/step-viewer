@@ -531,7 +531,7 @@ export default function CadRenderPane({
         showViewPlane={!previewMode}
         scale={capabilities.sceneScale === "urdf" ? VIEWER_SCENE_SCALE.URDF : VIEWER_SCENE_SCALE.CAD}
         viewPlaneOffsetRight={viewPlaneOffsetRight}
-        viewPlaneOffsetTop="84px"
+        viewPlaneOffsetTop="40px"
         viewPlaneVerticalCenter={viewPlaneVerticalCenter}
         compactViewPlane={false}
         viewportFrameInsets={viewportFrameInsets}

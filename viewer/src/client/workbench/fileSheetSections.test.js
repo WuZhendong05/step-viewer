@@ -16,7 +16,12 @@ test("file sheet section defaults match current sheet behavior", () => {
   assert.deepEqual(defaultOpenFileSheetSectionIds("dxf"), []);
   assert.deepEqual(defaultOpenFileSheetSectionIds("dxf", { hasFileStatus: true }), ["status"]);
   assert.deepEqual(defaultOpenFileSheetSectionIds("step"), ["tree"]);
+  assert.deepEqual(defaultOpenFileSheetSectionIds("step", { hasStepFeaturesPanel: true }), ["features"]);
   assert.deepEqual(defaultOpenFileSheetSectionIds("step", { hasFileStatus: true }), ["status", "tree"]);
+  assert.deepEqual(
+    defaultOpenFileSheetSectionIds("step", { hasFileStatus: true, hasStepFeaturesPanel: true }),
+    ["status", "features"]
+  );
   // In the tabbed layout the Tree is the only default-open section; Display is
   // the default-active bottom tab, resolved by the tab layout, not this list.
   assert.deepEqual(defaultOpenFileSheetSectionIds("step", { hasStepModulePanel: true }), ["tree"]);
@@ -60,6 +65,10 @@ test("rendered file sheet sections include closed-by-default sections", () => {
     "parameters",
     "display"
   ]);
+  assert.deepEqual(
+    renderedFileSheetSectionIds("step", { hasStepFeaturesPanel: true }),
+    ["features", "tree", "reference", "display"]
+  );
   assert.deepEqual(renderedFileSheetSectionIds("srdf"), ["joints"]);
   // A mesh has no file-specific sections (only a status tab when there's an issue).
   assert.deepEqual(renderedFileSheetSectionIds("mesh"), []);
@@ -97,9 +106,10 @@ test("file sheet section helper opens only rendered sections", () => {
   );
 });
 
-test("viewer-origin selection reveals do not open the file sheet on mobile", () => {
-  assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: true, source: "viewer" }), true);
+test("viewer-origin selection reveals never auto-open the file sheet on desktop or mobile", () => {
+  assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: true, source: "viewer" }), false);
   assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: false, source: "viewer" }), false);
+  assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: true, source: "tree" }), true);
   assert.equal(shouldOpenFileSheetForSelectionReveal({ isDesktop: false, source: "tree" }), true);
 });
 
