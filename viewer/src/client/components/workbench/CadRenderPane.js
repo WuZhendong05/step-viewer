@@ -117,6 +117,7 @@ function ViewerContextMenu({
   return (
     <DropdownMenu
       open={true}
+      modal={false}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
           onClose?.();

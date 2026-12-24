@@ -97,6 +97,7 @@ import {
   REFERENCE_STATUS,
   TAB_TOOL_MODE
 } from "@/workbench/constants";
+import { shouldAllowNativeContextMenu } from "@/workbench/nativeContextMenu";
 import {
   FILE_SHEET_SECTION_IDS,
   defaultOpenFileSheetSectionIds,
@@ -7497,6 +7498,27 @@ export default function CadWorkspace({
   useEffect(() => {
     setViewerContextMenu(null);
   }, [selectedKey]);
+
+  // 方案 A：工作台全局屏蔽浏览器默认右键菜单（包括浮层/工具栏/面板空白处以及打开菜单后的二次右键），
+  // 仅在可编辑输入框或用户直接右键已选中文本时放行；冒泡阶段挂在 window 上，避免抢占自定义 ContextMenuTrigger。
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+    const handleGlobalContextMenu = (event) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      if (shouldAllowNativeContextMenu(event)) {
+        return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", handleGlobalContextMenu);
+    return () => {
+      window.removeEventListener("contextmenu", handleGlobalContextMenu);
+    };
+  }, []);
 
   // Right-clicking empty space is a VIEWPORT gesture, so the menu it opens belongs to
   // every format that draws something — camera actions are not a STEP feature. Only the

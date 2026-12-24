@@ -1,5 +1,13 @@
 export const VIEWER_CONTEXT_MENU_SUPPRESSION_MS = 1200;
 
+export function shouldInterceptSceneContextMenu({
+  isSceneEvent = false,
+  startedInScene = false,
+  suppressed = false
+} = {}) {
+  return Boolean(isSceneEvent || startedInScene || suppressed);
+}
+
 export function createViewerContextMenuGestureState({
   now = () => Date.now(),
   suppressionMs = VIEWER_CONTEXT_MENU_SUPPRESSION_MS

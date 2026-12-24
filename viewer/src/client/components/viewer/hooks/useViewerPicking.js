@@ -2,7 +2,10 @@ import { useEffect, useRef } from "react";
 import { VIEWER_PICK_MODE } from "cadjs/lib/viewer/constants";
 import { pointVisibleByClipPlane } from "cadjs/lib/viewer/clipPlane";
 import { screenLimitedPickThreshold } from "cadjs/lib/viewer/pickingThresholds";
-import { createViewerContextMenuGestureState } from "./viewerContextMenuGesture.js";
+import {
+  createViewerContextMenuGestureState,
+  shouldInterceptSceneContextMenu
+} from "./viewerContextMenuGesture.js";
 import { partIdFromIntersection, shouldRaycastRecordForPick } from "./partPicking.js";
 
 const FACE_BOUNDS_EPSILON = 0.25;
@@ -1366,14 +1369,19 @@ export function useViewerPicking({
     }
 
     function handleContextMenu(event) {
-      if (!isSceneEvent(event)) {
+      const sceneEvent = isSceneEvent(event);
+      if (!shouldInterceptSceneContextMenu({
+        isSceneEvent: sceneEvent,
+        startedInScene: contextPointer.startedInScene,
+        suppressed: contextMenuGesture.isSuppressed()
+      })) {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
       clearPendingActivation();
       contextMenuGesture.consumeSuppression();
-      if (!contextPointer.startedInScene) {
+      if (!contextPointer.startedInScene || !sceneEvent) {
         resetContextPointer();
       }
     }

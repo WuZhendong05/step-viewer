@@ -4,6 +4,7 @@ import test from "node:test";
 import { screenLimitedPickThreshold, worldUnitsPerPixelAtDistance } from "cadjs/lib/viewer/pickingThresholds.js";
 import {
   createViewerContextMenuGestureState,
+  shouldInterceptSceneContextMenu,
   VIEWER_CONTEXT_MENU_SUPPRESSION_MS
 } from "./viewerContextMenuGesture.js";
 import { partIdFromIntersection, shouldRaycastRecordForPick } from "./partPicking.js";
@@ -83,6 +84,13 @@ test("viewer context menu gesture suppression expires", () => {
 
   assert.equal(gesture.isSuppressed(), false);
   assert.equal(gesture.consumeSuppression(), false);
+});
+
+test("shouldInterceptSceneContextMenu catches right-drags that start in the scene and release over UI chrome", () => {
+  assert.equal(shouldInterceptSceneContextMenu({ isSceneEvent: true }), true);
+  assert.equal(shouldInterceptSceneContextMenu({ isSceneEvent: false, startedInScene: true }), true);
+  assert.equal(shouldInterceptSceneContextMenu({ isSceneEvent: false, suppressed: true }), true);
+  assert.equal(shouldInterceptSceneContextMenu({ isSceneEvent: false, startedInScene: false, suppressed: false }), false);
 });
 
 
