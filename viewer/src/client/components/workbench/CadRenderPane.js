@@ -595,6 +595,7 @@ export default function CadRenderPane({
         measurements={measurements}
         activeMeasurementId={activeMeasurementId}
         pendingMeasurementTarget={pendingMeasurementTarget}
+        pendingMeasurement={pendingMeasurement}
         measurementPreviewResult={measurementPreviewResult}
         onMeasurementHoverSnapChange={onMeasurementHoverSnapChange}
         onMeasurementPickTarget={onMeasurementPickTarget}
