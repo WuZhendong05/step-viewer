@@ -1651,9 +1651,21 @@ function isCircularAxisGeom(t) {
   return t.geomType === "circle" || t.geomType === "cylinder";
 }
 
-function solvePairOrdered(a, b, { alignmentBasis = null, distanceMode = MEASUREMENT_DISTANCE_MODE.MIN } = {}) {
+export function getDefaultMeasurementDistanceMode(rawA, rawB) {
+  const a = normalizeMeasurementTarget(rawA);
+  const b = normalizeMeasurementTarget(rawB);
+  if (a && b && isCircularAxisGeom(a) && isCircularAxisGeom(b)) {
+    return MEASUREMENT_DISTANCE_MODE.CENTER;
+  }
+  return MEASUREMENT_DISTANCE_MODE.MIN;
+}
+
+function solvePairOrdered(a, b, { alignmentBasis = null, distanceMode } = {}) {
   const pairPrecision = combinePrecision(a.precision, b.precision);
-  const mode = normalizeDistanceMode(distanceMode);
+  const defaultMode = isCircularAxisGeom(a) && isCircularAxisGeom(b)
+    ? MEASUREMENT_DISTANCE_MODE.CENTER
+    : MEASUREMENT_DISTANCE_MODE.MIN;
+  const mode = normalizeDistanceMode(distanceMode ?? defaultMode);
 
   // 1. Point - Point
   if (a.geomType === "point" && b.geomType === "point") {
@@ -2183,8 +2195,100 @@ function solvePairOrdered(a, b, { alignmentBasis = null, distanceMode = MEASUREM
       }
 
       const bothCircles = a.geomType === "circle" && b.geomType === "circle";
+      const bothCylinders = a.geomType === "cylinder" && b.geomType === "cylinder";
       const center3dDist = vecDist(a.center, b.center);
       const axialOffset = Math.abs(vecDot(vecSub(b.center, a.center), a.axis));
+
+      // 同孔双半面/双半圆弧自动合并识别：
+      // 同轴 + 等径 + 相接(minClearance≈0) + 跨完整直径，且两圆柱轴向重叠（或两圆同面）
+      // 注意：同轴分离孤立圆弧（如轴承座四角 face27↔face29，minClearance>>0）与上下堆叠同轴孔（轴向不重叠）不会误命中。
+      const sameRadius = Math.abs(r1 - r2) <= Math.max(1e-3, Math.max(r1, r2) * 1e-3);
+      const bothFullOrSplitHole = !useArcA && !useArcB;
+      const spansFullDiameter = Math.abs(maxSpan - (r1 + r2)) <= Math.max(1e-2, Math.max(r1, r2) * 1e-3);
+      let hasAxialOverlap = false;
+      let mergedDepth = null;
+      let mergedAxialExact = false;
+      let mergedCenter = vecScale(vecAdd(a.center, b.center), 0.5);
+      let mergedAxisLine = null;
+
+      if (bothCylinders && isCoaxial && sameRadius) {
+        if (
+          Number.isFinite(a.axialMin) && Number.isFinite(a.axialMax) &&
+          Number.isFinite(b.axialMin) && Number.isFinite(b.axialMax)
+        ) {
+          const bEnd0 = vecAdd(b.origin, vecScale(b.axis, b.axialMin));
+          const bEnd1 = vecAdd(b.origin, vecScale(b.axis, b.axialMax));
+          const bt0 = vecDot(vecSub(bEnd0, a.origin), a.axis);
+          const bt1 = vecDot(vecSub(bEnd1, a.origin), a.axis);
+          const bMinOnA = Math.min(bt0, bt1);
+          const bMaxOnA = Math.max(bt0, bt1);
+          const overlap = Math.min(a.axialMax, bMaxOnA) - Math.max(a.axialMin, bMinOnA);
+          if (overlap > 1e-4) {
+            hasAxialOverlap = true;
+            const mergedMin = Math.min(a.axialMin, bMinOnA);
+            const mergedMax = Math.max(a.axialMax, bMaxOnA);
+            mergedDepth = Math.max(0, mergedMax - mergedMin);
+            mergedAxialExact = Boolean(a.axialLengthExact && b.axialLengthExact);
+            mergedCenter = vecAdd(a.origin, vecScale(a.axis, (mergedMin + mergedMax) * 0.5));
+            mergedAxisLine = [
+              vecAdd(a.origin, vecScale(a.axis, mergedMin)),
+              vecAdd(a.origin, vecScale(a.axis, mergedMax))
+            ];
+          }
+        } else if (axialOffset <= 1e-4) {
+          hasAxialOverlap = true;
+          mergedDepth = Number.isFinite(a.axialLength)
+            ? a.axialLength
+            : (Number.isFinite(b.axialLength) ? b.axialLength : null);
+          mergedAxialExact = Boolean(a.axialLengthExact && b.axialLengthExact);
+        }
+      }
+
+      const isSameHolePair = isCoaxial &&
+        sameRadius &&
+        minClearance <= 1e-3 &&
+        (bothFullOrSplitHole || spansFullDiameter) &&
+        ((bothCylinders && hasAxialOverlap) || (bothCircles && axialOffset <= 1e-4));
+
+      if (isSameHolePair) {
+        const avgRadius = (r1 + r2) * 0.5;
+        const diameter = avgRadius * 2;
+        const radialDir = vecNorm(vecSub(maxPtB, maxPtA)) || anyPerpendicularUnit(a.axis);
+        const rimA = vecSub(mergedCenter, vecScale(radialDir, avgRadius));
+        const rimB = vecAdd(mergedCenter, vecScale(radialDir, avgRadius));
+        const primary = metric("diameter", "孔径", diameter, "length", { prefix: "Ø", precision: pairPrecision });
+        const metrics = [
+          primary,
+          metric("radius", "半径", avgRadius, "length", { prefix: "R", precision: pairPrecision })
+        ];
+        if (Number.isFinite(mergedDepth) && mergedDepth > ZERO_DISPLAY_EPS) {
+          metrics.push(metric("axialLength", "孔深", mergedDepth, "length", {
+            precision: mergedAxialExact ? MEASUREMENT_PRECISION.EXACT : MEASUREMENT_PRECISION.APPROXIMATE
+          }));
+        }
+        if (bothCylinders && Number.isFinite(a.area) && Number.isFinite(b.area)) {
+          metrics.push(metric("area", "整孔面积", a.area + b.area, "area", { precision: pairPrecision }));
+        }
+        metrics.push(metric("center", "轴心", projectVectorToFrame(mergedCenter, alignmentBasis), "point", { precision: pairPrecision }));
+        return {
+          kind: "diameter",
+          title: "同孔孔径",
+          sameHole: true,
+          supportsDistanceMode: false,
+          precision: pairPrecision,
+          primary,
+          metrics,
+          geometry: {
+            type: "diameter",
+            anchorA: rimA,
+            anchorB: rimB,
+            anchor: mergedCenter,
+            centerPoint: mergedCenter,
+            ...(mergedAxisLine ? { axisLine: mergedAxisLine } : {})
+          }
+        };
+      }
+
       const isOffsetCircles = bothCircles && axialOffset > 1e-4;
       const isCoaxialOffset = isCoaxial && axialOffset > 1e-4;
       const coaxialCenterExact = (a.geomType !== "cylinder" || a.axialLengthExact) &&
