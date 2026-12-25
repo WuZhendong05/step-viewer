@@ -105,6 +105,12 @@
   --ui-axis-x: #dc2626;
   --ui-axis-y: #16a34a;
   --ui-axis-z: #2563eb;
+  --ui-measure-leader: #1e293b;
+  --ui-snap-face: #0284c7;
+  --ui-snap-edge: #7c3aed;
+  --ui-snap-endpoint: #d97706;
+  --ui-snap-midpoint: #059669;
+  --ui-snap-center: #0891b2;
   --ui-warning-bg: oklch(0.962 0.059 95.617);
   --ui-warning-text: oklch(0.473 0.137 46.201);
   --ui-error-bg: oklch(0.936 0.032 17.717);
@@ -171,6 +177,12 @@
   --ui-axis-x: #ef4444;
   --ui-axis-y: #22c55e;
   --ui-axis-z: #3b82f6;
+  --ui-measure-leader: #cbd5e1;
+  --ui-snap-face: #38bdf8;
+  --ui-snap-edge: #a78bfa;
+  --ui-snap-endpoint: #fbbf24;
+  --ui-snap-midpoint: #34d399;
+  --ui-snap-center: #22d3ee;
   --ui-loading-overlay: rgb(26 30 35 / 40%);
   --ui-loading-overlay-strong: rgb(26 30 35 / 78%);
   --ui-viewcube-face-top: #38424f;
