@@ -202,22 +202,25 @@ export default function MeasurementPanel({
     ? distanceMode
     : (activeRecord?.distanceMode || distanceMode);
 
-  const { axisMetrics, detailMetrics } = useMemo(() => {
+  const { axisMetrics, detailMetrics, inlineDepthMetric } = useMemo(() => {
     if (!activeRecord) {
-      return { axisMetrics: [], detailMetrics: [] };
+      return { axisMetrics: [], detailMetrics: [], inlineDepthMetric: null };
     }
     const primaryKey = activeRecord.primary?.key;
     const filtered = (activeRecord.metrics || []).filter((item) => item.key !== primaryKey);
     const axis = [];
     const detail = [];
+    let depthMetric = null;
     for (const item of filtered) {
       if (AXIS_META[item.key]) {
         axis.push(item);
+      } else if (activeRecord.kind === "diameter" && item.key === "axialLength" && !depthMetric) {
+        depthMetric = item;
       } else {
         detail.push(item);
       }
     }
-    return { axisMetrics: axis, detailMetrics: detail };
+    return { axisMetrics: axis, detailMetrics: detail, inlineDepthMetric: depthMetric };
   }, [activeRecord]);
 
   if (!open) {
@@ -323,6 +326,16 @@ export default function MeasurementPanel({
 
   const targetA = selectedTargets[0] ? formatTargetDisplay(selectedTargets[0]) : null;
   const targetB = selectedTargets[1] ? formatTargetDisplay(selectedTargets[1]) : null;
+  const inlineDepthText = inlineDepthMetric
+    ? formatMeasurementMetric(inlineDepthMetric, { unit, decimals })
+    : "";
+  const inlineDepthRatio = inlineDepthMetric &&
+    Number.isFinite(Number(inlineDepthMetric.value)) &&
+    Number(inlineDepthMetric.value) > 0 &&
+    Number.isFinite(Number(activeRecord?.primary?.value)) &&
+    Number(activeRecord.primary.value) > 0
+    ? `L/D ${(Number(inlineDepthMetric.value) / Number(activeRecord.primary.value)).toFixed(1)}`
+    : "";
 
   return (
     <div
@@ -402,7 +415,13 @@ export default function MeasurementPanel({
                           {targetA.primary}
                         </span>
                       </span>
-                      <ArrowLeftRight className="size-3 shrink-0 text-muted-foreground/55" aria-hidden="true" />
+                      {activeRecord.sameHole ? (
+                        <span className="shrink-0 font-mono text-[11px] font-semibold text-muted-foreground/65" aria-hidden="true">
+                          +
+                        </span>
+                      ) : (
+                        <ArrowLeftRight className="size-3 shrink-0 text-muted-foreground/55" aria-hidden="true" />
+                      )}
                       <span className="inline-flex min-w-0 flex-1 items-center gap-1">
                         <span className="flex size-3.5 shrink-0 items-center justify-center rounded-sm bg-orange-500/15 font-mono text-[9.5px] font-bold text-orange-600 dark:bg-orange-500/20 dark:text-orange-300">
                           B
@@ -492,6 +511,11 @@ export default function MeasurementPanel({
                 </button>
 
                 <div className="flex shrink-0 items-center gap-1" title={primaryFullTitle}>
+                  {activeRecord.sameHole ? (
+                    <span className="rounded-sm bg-primary/12 px-1 py-0.5 text-[9.5px] font-medium leading-none text-primary">
+                      同孔
+                    </span>
+                  ) : null}
                   {activeRecord.precision === MEASUREMENT_PRECISION.APPROXIMATE ? (
                     <span className="rounded-sm border border-amber-500/30 bg-amber-500/12 px-1 py-0.5 text-[9.5px] font-medium leading-none text-amber-700 dark:text-amber-300">
                       近似
@@ -502,6 +526,38 @@ export default function MeasurementPanel({
                   </span>
                 </div>
               </div>
+
+              {/* 单孔 / 同孔直接透出孔深与深径比（点击复制） */}
+              {inlineDepthMetric && inlineDepthText ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-sidebar-border/65 pt-1.5 pl-1">
+                  <span className="text-[11px] text-muted-foreground">孔深</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(`${activeRecord.id || "pending"}-inline-depth`, inlineDepthText)}
+                    className={`-mr-1 inline-flex items-center gap-1.5 rounded-sm px-1 py-0.5 transition-colors ${
+                      copiedKey === `${activeRecord.id || "pending"}-inline-depth`
+                        ? "bg-emerald-500/12"
+                        : "hover:bg-slate-200/55 dark:hover:bg-white/[0.06]"
+                    }`}
+                    title={`点击复制孔深：${inlineDepthText}`}
+                  >
+                    <span
+                      className={`font-mono text-[12px] font-semibold tabular-nums ${
+                        copiedKey === `${activeRecord.id || "pending"}-inline-depth`
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-foreground"
+                      }`}
+                    >
+                      {copiedKey === `${activeRecord.id || "pending"}-inline-depth` ? "已复制" : inlineDepthText}
+                    </span>
+                    {inlineDepthRatio ? (
+                      <span className="rounded-sm bg-primary/12 px-1 py-0.5 font-mono text-[9.5px] font-medium leading-none text-primary">
+                        {inlineDepthRatio}
+                      </span>
+                    ) : null}
+                  </button>
+                </div>
+              ) : null}
 
               {/* 距离模式三段切换（仅圆柱/球/圆等支持时显示） */}
               {activeRecord.supportsDistanceMode ? (

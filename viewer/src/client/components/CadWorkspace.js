@@ -6,6 +6,7 @@ import {
   MEASUREMENT_DISTANCE_MODE,
   MEASUREMENT_FRAME,
   MEASUREMENT_UNIT,
+  getDefaultMeasurementDistanceMode,
   measureSingleTarget,
   measureTargetPair
 } from "cadjs/lib/viewer/measurementMath";
@@ -4949,7 +4950,11 @@ export default function CadWorkspace({
 
   const resolvedMeasurements = useMemo(() => (
     rawSelectedMeasurements.map((entry) => {
-      const entryDistanceMode = entry.distanceMode || measurementDistanceMode;
+      const entryDistanceMode = entry.distanceMode || (
+        entry.mode === "pair" && entry.rawTargets?.length >= 2
+          ? getDefaultMeasurementDistanceMode(entry.rawTargets[0], entry.rawTargets[1])
+          : measurementDistanceMode
+      );
       const computed = entry.mode === "pair" && entry.rawTargets?.length >= 2
         ? measureTargetPair(entry.rawTargets[0], entry.rawTargets[1], {
           alignmentBasis: effectiveMeasurementBasis,
@@ -4981,9 +4986,9 @@ export default function CadWorkspace({
     }
     return measureTargetPair(pendingMeasurementTarget, hoverMeasurementSnap, {
       alignmentBasis: effectiveMeasurementBasis,
-      distanceMode: measurementDistanceMode
+      distanceMode: getDefaultMeasurementDistanceMode(pendingMeasurementTarget, hoverMeasurementSnap)
     });
-  }, [measureToolActive, pendingMeasurementTarget, hoverMeasurementSnap, effectiveMeasurementBasis, measurementDistanceMode]);
+  }, [measureToolActive, pendingMeasurementTarget, hoverMeasurementSnap, effectiveMeasurementBasis]);
 
   // 测量模式下在 3D 视口中持续高亮当前所选的面/边（对齐 meviy 青色高亮反馈）
   const measurementHighlightedReferenceIds = useMemo(() => {
@@ -5021,7 +5026,11 @@ export default function CadWorkspace({
       return;
     }
     const id = `m_${measurementSeqRef.current++}`;
-    const entryDistanceMode = entry.distanceMode || measurementDistanceMode;
+    const defaultMode = entry.mode === "pair" && entry.rawTargets?.length >= 2
+      ? getDefaultMeasurementDistanceMode(entry.rawTargets[0], entry.rawTargets[1])
+      : measurementDistanceMode;
+    const entryDistanceMode = entry.distanceMode || defaultMode;
+    setMeasurementDistanceMode(entryDistanceMode);
     setMeasurementsByKey((current) => ({
       ...current,
       [selectedKey]: [{ ...entry, distanceMode: entryDistanceMode, id, visible: true }]

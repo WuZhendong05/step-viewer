@@ -6,6 +6,7 @@ import {
   MEASUREMENT_SNAP_KIND,
   MEASUREMENT_UNIT,
   formatMeasurementMetric,
+  getDefaultMeasurementDistanceMode,
   measureSingleTarget,
   measureTargetPair
 } from "cadjs/lib/viewer/measurementMath.js";
@@ -855,4 +856,137 @@ test("精确 350° 缺口圆弧不被误判为整圆，相交柱/球与平面落
     10,
     1e-4
   );
+});
+
+test("测孔策略：同孔双半面（含斜面微小高差）与同孔双半圆自动合并输出孔径与孔深", () => {
+  // 1. 常规通孔被拆分为左右两片 180° 半圆柱面（即使未传 isSplitFullHole）
+  const leftHalf = {
+    kind: "face",
+    surfaceType: "cylinder",
+    area: Math.PI * 6 * 28,
+    params: {
+      origin: [24.5, -8, 0],
+      axis: [0, 0, 1],
+      radius: 6,
+      axialMin: 0,
+      axialMax: 28,
+      startPoint: [24.5, -2, 14],
+      midPoint: [18.5, -8, 14],
+      endPoint: [24.5, -14, 14],
+      arcAngleDeg: 180,
+      isFullCircle: false
+    }
+  };
+  const rightHalf = {
+    kind: "face",
+    surfaceType: "cylinder",
+    area: Math.PI * 6 * 28,
+    params: {
+      origin: [24.5, -8, 0],
+      axis: [0, 0, 1],
+      radius: 6,
+      axialMin: 0,
+      axialMax: 28,
+      startPoint: [24.5, -14, 14],
+      midPoint: [30.5, -8, 14],
+      endPoint: [24.5, -2, 14],
+      arcAngleDeg: 180,
+      isFullCircle: false
+    }
+  };
+  const sameFlat = measureTargetPair(leftHalf, rightHalf);
+  assert.equal(sameFlat.kind, "diameter");
+  assert.equal(sameFlat.sameHole, true);
+  assert.equal(sameFlat.supportsDistanceMode, false);
+  assert.equal(sameFlat.primary.prefix, "Ø");
+  approxEqual(sameFlat.primary.value, 12, 1e-4);
+  approxEqual(sameFlat.metrics.find((m) => m.key === "axialLength").value, 28, 1e-4);
+  approxEqual(
+    Math.hypot(
+      sameFlat.geometry.anchorB[0] - sameFlat.geometry.anchorA[0],
+      sameFlat.geometry.anchorB[1] - sameFlat.geometry.anchorA[1],
+      sameFlat.geometry.anchorB[2] - sameFlat.geometry.anchorA[2]
+    ),
+    12,
+    1e-4
+  );
+
+  // 2. 斜面孔：两半圆柱轴向区间略有高度差 [0, 28] 与 [1.2, 29.2]，仍应识别为同孔孔径与合并孔深
+  const slopedRight = {
+    ...rightHalf,
+    params: { ...rightHalf.params, axialMin: 1.2, axialMax: 29.2 }
+  };
+  const sameSloped = measureTargetPair(leftHalf, slopedRight);
+  assert.equal(sameSloped.kind, "diameter");
+  assert.equal(sameSloped.sameHole, true);
+  approxEqual(sameSloped.primary.value, 12, 1e-4);
+  approxEqual(sameSloped.metrics.find((m) => m.key === "axialLength").value, 29.2, 1e-4);
+
+  // 3. 同孔孔口两段同面 180° 半圆边也合并输出孔径
+  const rimA = {
+    kind: "edge",
+    curveType: "circle",
+    closed: false,
+    params: {
+      center: [0, 0, 20],
+      axis: [0, 0, 1],
+      radius: 6,
+      startPoint: [0, 6, 20],
+      midPoint: [-6, 0, 20],
+      endPoint: [0, -6, 20],
+      arcAngleDeg: 180,
+      isFullCircle: false
+    }
+  };
+  const rimB = {
+    kind: "edge",
+    curveType: "circle",
+    closed: false,
+    params: {
+      center: [0, 0, 20],
+      axis: [0, 0, 1],
+      radius: 6,
+      startPoint: [0, -6, 20],
+      midPoint: [6, 0, 20],
+      endPoint: [0, 6, 20],
+      arcAngleDeg: 180,
+      isFullCircle: false
+    }
+  };
+  const sameRim = measureTargetPair(rimA, rimB);
+  assert.equal(sameRim.kind, "diameter");
+  assert.equal(sameRim.sameHole, true);
+  approxEqual(sameRim.primary.value, 12, 1e-4);
+});
+
+test("测孔策略：两不同孔默认走中心距（孔心距），孔到平面保持默认最小边距", () => {
+  const holeA = {
+    kind: "face",
+    surfaceType: "cylinder",
+    params: { origin: [0, 0, 0], axis: [0, 0, 1], radius: 6, axialMin: 0, axialMax: 20 }
+  };
+  const holeB = {
+    kind: "face",
+    surfaceType: "cylinder",
+    params: { origin: [30, 0, 0], axis: [0, 0, 1], radius: 6, axialMin: 0, axialMax: 20 }
+  };
+  const wall = {
+    kind: "face",
+    surfaceType: "plane",
+    center: [22, 0, 10],
+    normal: [1, 0, 0],
+    params: { origin: [22, 0, 10], axis: [1, 0, 0] }
+  };
+
+  assert.equal(getDefaultMeasurementDistanceMode(holeA, holeB), MEASUREMENT_DISTANCE_MODE.CENTER);
+  assert.equal(getDefaultMeasurementDistanceMode(holeA, wall), MEASUREMENT_DISTANCE_MODE.MIN);
+
+  // 未显式传 distanceMode 时，双孔默认返回中心距 30，孔到平面默认返回最小边距 16
+  const defaultHoles = measureTargetPair(holeA, holeB);
+  assert.equal(defaultHoles.primary.key, "centerDistance");
+  approxEqual(defaultHoles.primary.value, 30, 1e-4);
+
+  const defaultHoleWall = measureTargetPair(holeA, wall);
+  assert.equal(defaultHoleWall.primary.key, "minDistance");
+  approxEqual(defaultHoleWall.primary.value, 16, 1e-4);
 });
